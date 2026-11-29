@@ -122,7 +122,7 @@ export async function GET(
         .from("activity_logs")
         .select("*", { count: "exact", head: true })
         .eq("action", "COURSE_VIEW")
-        .eq("table_name", `course_${rawCourse.slug}`);
+        .or(`table_name.eq.course:${rawCourse.slug},record_id.eq.${rawCourse.id}`);
       if (viewsCount) courseViewsCount = viewsCount;
 
       // ambil ulasan nyata dari peserta yang telah memberikan rating

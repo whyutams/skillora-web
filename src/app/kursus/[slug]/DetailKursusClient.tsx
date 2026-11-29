@@ -78,10 +78,10 @@ export default function DetailKursusClient({
   React.useEffect(() => {
     const trackView = async () => {
       try {
-        const res = await fetch("/api/course-views", {
+        const res = await fetch("/api/analytics/course-view", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ slug: course.slug }),
+          body: JSON.stringify({ slug: course.slug, courseId: course.id }),
         });
         if (res.ok) {
           const data = await res.json();

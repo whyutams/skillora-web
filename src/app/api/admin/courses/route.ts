@@ -280,17 +280,21 @@ export async function GET() {
     // Ambil rekap view per kursus dari activity_logs
     const { data: viewLogs } = await adminClient
       .from("activity_logs")
-      .select("table_name")
+      .select("table_name, record_id")
       .eq("action", "COURSE_VIEW");
 
-    const viewsMap: Record<string, number> = {};
+    const viewsBySlug: Record<string, number> = {};
+    const viewsById: Record<string, number> = {};
     let totalViewsCount = 0;
     if (viewLogs) {
       for (const log of viewLogs) {
         totalViewsCount += 1;
-        const slug = (log.table_name || "").replace(/^course:/, "");
-        if (slug) {
-          viewsMap[slug] = (viewsMap[slug] || 0) + 1;
+        if (log.record_id) {
+          viewsById[log.record_id] = (viewsById[log.record_id] || 0) + 1;
+        }
+        const slug = (log.table_name || "").replace(/^course[:_]/, "");
+        if (slug && slug !== "courses") {
+          viewsBySlug[slug] = (viewsBySlug[slug] || 0) + 1;
         }
       }
     }
@@ -320,7 +324,7 @@ export async function GET() {
         enrolled_count: stats.total,
         approved_count: stats.approved,
         pending_count: stats.pending,
-        views_count: viewsMap[c.slug] || 0,
+        views_count: viewsById[c.id] || viewsBySlug[c.slug] || 0,
         average_rating: avgRating,
         reviews_count: reviewStat?.count || 0,
       };
