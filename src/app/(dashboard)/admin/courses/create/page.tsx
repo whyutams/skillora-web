@@ -25,6 +25,7 @@ import {
   Target,
   Plus,
   Percent,
+  Code2,
 } from "lucide-react";
 
 function slugify(text: string): string {
@@ -54,6 +55,7 @@ export default function CreateCoursePage() {
   const [registrationStart, setRegistrationStart] = React.useState<string>("");
   const [registrationEnd, setRegistrationEnd] = React.useState<string>("");
   const [isPublished, setIsPublished] = React.useState(true);
+  const [defaultLanguage, setDefaultLanguage] = React.useState<string>("auto");
   const [targetLearning, setTargetLearning] = React.useState<string[]>([""]);
 
   const handleAddTargetLearning = () => {
@@ -162,6 +164,7 @@ export default function CreateCoursePage() {
           registration_start: registrationStart || null,
           registration_end: registrationEnd || null,
           is_published: isPublished,
+          default_language: defaultLanguage === "auto" ? null : defaultLanguage,
           target_learning: targetLearning.filter((t) => t.trim().length > 0),
         }),
       });
@@ -510,6 +513,29 @@ export default function CreateCoursePage() {
                 onChange={(e) => setWhatsappGroupUrl(e.target.value)}
                 className="w-full px-3.5 py-2 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-[#0F3E2E] dark:focus:ring-emerald-500"
               />
+            </div>
+
+            {/* bahasa pemrograman utama kursus */}
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 flex items-center gap-1.5">
+                <Code2 className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Bahasa Pemrograman Editor Praktik</span>
+              </label>
+              <select
+                value={defaultLanguage}
+                onChange={(e) => setDefaultLanguage(e.target.value)}
+                className="w-full px-3.5 py-2 text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-[#0F3E2E] dark:focus:ring-emerald-500"
+              >
+                <option value="auto">Otomatis dari Judul / Slug Kursus</option>
+                <option value="cpp">C++ (main.cpp)</option>
+                <option value="python">Python (main.py)</option>
+                <option value="web">Web 3 File (HTML, CSS, JS)</option>
+                <option value="javascript">JavaScript / Node.js (index.js)</option>
+                <option value="java">Java (Main.java)</option>
+              </select>
+              <p className="text-[11px] text-stone-400">
+                Menjadi bahasa bawaan untuk seluruh topik praktik di kursus ini dan tetap bisa diganti per topik.
+              </p>
             </div>
 
             {/* Status Publikasi */}

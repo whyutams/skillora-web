@@ -1,2001 +1,1399 @@
 "use client";
 
-import * as React from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import CodeMirror, { ReactCodeMirrorRef } from "@uiw/react-codemirror";
+import { vscodeDark } from "@uiw/codemirror-theme-vscode";
+import { cpp } from "@codemirror/lang-cpp";
+import { python } from "@codemirror/lang-python";
+import { html } from "@codemirror/lang-html";
+import { css } from "@codemirror/lang-css";
+import { javascript } from "@codemirror/lang-javascript";
+import { java } from "@codemirror/lang-java";
+import { linter, lintGutter, Diagnostic } from "@codemirror/lint";
+import { EditorView, keymap } from "@codemirror/view";
+import { Prec, Extension } from "@codemirror/state";
 import {
-  Play,
-  RotateCcw,
-  Copy,
-  Check,
-  Terminal,
-  Code2,
-  Trash2,
-  ChevronDown,
-  ChevronUp,
-  Loader2,
   AlertTriangle,
-  AlertCircle,
-  XCircle,
+  Check,
   CheckCircle2,
-  FileCode,
+  Code2,
+  Copy,
+  Eye,
+  EyeOff,
+  FileCode2,
+  Globe,
   Keyboard,
-  Search,
-  ArrowUp,
-  ArrowDown,
-  X,
-  Replace,
-  Send,
+  Lightbulb,
+  Loader2,
   Maximize2,
   Minimize2,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  SlidersHorizontal,
+  Target,
+  Terminal as TerminalIcon,
+  X,
+  XCircle,
 } from "lucide-react";
-import { Button } from "@/components/ui/Button";
-import { Badge } from "@/components/ui/Badge";
 import { highlightCode } from "@/utils/codeHighlighter";
+import { getStarterCodePlaceholder, calculateCodeMatch } from "@/utils/codeStarterTemplate";
+import { analyzeCodeSyntax, parseCompilerErrors, CodeDiagnostic } from "@/utils/codeDiagnostic";
 import {
-  analyzeCodeSyntax,
-  parseCompilerErrors,
-  CodeDiagnostic,
-} from "@/utils/codeDiagnostic";
-import {
+  InteractiveInputStep,
   parseInteractiveSteps,
   extractFinalProgramOutput,
-  InteractiveInputStep,
 } from "@/utils/interactiveRunner";
+import { isPyodideReady, runPythonWithPyodide } from "@/utils/pyodideRunner";
 import {
-  getStarterCodePlaceholder,
-  calculateCodeMatch,
-} from "@/utils/codeStarterTemplate";
+  WEB_FILE_TABS,
+  WebCodeBundle,
+  WebFileTab,
+  buildWebBundleSrcDoc,
+  parseWebBundle,
+  serializeWebBundle,
+} from "@/utils/webBundle";
+import {
+  CustomSlotType,
+  extractCustomSlots,
+  formatTargetCodeSlotsForDisplay,
+  hasCustomSlots,
+  resolveSlotExamplesForExecution,
+} from "@/utils/customCodeSlots";
 
-interface TerminalEntry {
-  id: string;
-  text: string;
-  type: "cmd" | "out" | "err" | "sys";
-}
-
-interface WebCodeEditorProps {
+export interface WebCodeEditorProps {
   initialCode?: string;
   targetCode?: string;
   dynamicValues?: string[];
-  language?: "cpp" | "python" | "javascript" | "web" | string;
+  language?: "cpp" | "python" | "javascript" | "web" | "java" | string;
   fileName?: string;
   title?: string;
   tips?: string;
+  disableDraftStorage?: boolean;
+  enableSlotHelper?: boolean;
   onChange?: (code: string) => void;
   onPracticeMatchChange?: (state: {
     isMatched: boolean;
     matchPercentage: number;
     code: string;
     hasRunSuccess: boolean;
+    slotIssues?: string[];
   }) => void;
 }
 
-// helper batas awal dan akhir baris dari posisi kursor
-function getLineBounds(text: string, start: number, end: number) {
-  let lineStart = text.lastIndexOf("\n", start - 1);
-  lineStart = lineStart === -1 ? 0 : lineStart + 1;
+interface TerminalEntry {
+  type: "cmd" | "prompt" | "input" | "output" | "error" | "info";
+  text: string;
+}
 
-  // jika seleksi berujung di batas newline jangan sertakan baris berikutnya
-  const searchEnd = end > start && text[end - 1] === "\n" ? Math.max(start, end - 1) : end;
-  let lineEnd = text.indexOf("\n", searchEnd);
-  lineEnd = lineEnd === -1 ? text.length : lineEnd;
+type CanonicalLang = "cpp" | "python" | "javascript" | "web" | "java";
 
-  return { lineStart, lineEnd };
+function normalizeLanguage(raw?: string): CanonicalLang {
+  const lower = (raw || "cpp").toLowerCase().trim();
+  if (lower === "html" || lower === "htm" || lower === "web" || lower === "css") return "web";
+  if (lower === "python" || lower === "py") return "python";
+  if (lower === "javascript" || lower === "js" || lower === "node") return "javascript";
+  if (lower === "java") return "java";
+  return "cpp";
+}
+
+function getDefaultFileName(lang: CanonicalLang): string {
+  switch (lang) {
+    case "python":
+      return "main.py";
+    case "javascript":
+      return "index.js";
+    case "web":
+      return "index.html · style.css · script.js";
+    case "java":
+      return "Main.java";
+    case "cpp":
+    default:
+      return "main.cpp";
+  }
+}
+
+function getRunCommandLabel(lang: CanonicalLang, file: string): string {
+  switch (lang) {
+    case "python":
+      return `$ python3 ${file}`;
+    case "javascript":
+      return `$ node ${file}`;
+    case "web":
+      return "$ pratinjau index.html + style.css + script.js";
+    case "java":
+      return `$ javac ${file} && java Main`;
+    case "cpp":
+    default:
+      return `$ g++ ${file} -o main && ./main`;
+  }
 }
 
 export default function WebCodeEditor({
   initialCode,
   targetCode,
-  dynamicValues,
+  dynamicValues = [],
   language = "cpp",
   fileName,
-  title = "Editor Praktik & Eksekusi Kode",
+  title = "Editor Kode Praktik",
   tips,
+  disableDraftStorage = false,
+  enableSlotHelper = false,
   onChange,
   onPracticeMatchChange,
 }: WebCodeEditorProps) {
-  const resolvedStarterCode = React.useMemo(() => {
+  const canonicalLang = useMemo(() => normalizeLanguage(language), [language]);
+  const resolvedFileName = fileName || getDefaultFileName(canonicalLang);
+
+  const resolvedStarterCode = useMemo(() => {
     if (targetCode && initialCode !== undefined) {
       return initialCode;
     }
-    return getStarterCodePlaceholder(language, initialCode);
-  }, [language, initialCode, targetCode]);
-
-  const [code, setCode] = React.useState(resolvedStarterCode);
-
-  // sinkronkan kode saat kerangka awal berganti topik
-  React.useEffect(() => {
-    setCode(resolvedStarterCode);
-  }, [resolvedStarterCode]);
-
-  const [showTargetCode, setShowTargetCode] = React.useState(true);
-
-  // kalkulasi kesesuaian penulisan kode peserta terhadap acuan target
-  const { matchPercentage, isMatched } = React.useMemo(() => {
-    if (!targetCode) return { matchPercentage: 100, isMatched: true };
-    return calculateCodeMatch(code, targetCode, dynamicValues || []);
-  }, [code, targetCode, dynamicValues]);
-
-  const [terminalEntries, setTerminalEntries] = React.useState<TerminalEntry[]>([]);
-  const [isAwaitingInput, setIsAwaitingInput] = React.useState(false);
-  const [terminalInput, setTerminalInput] = React.useState("");
-  const [pendingSteps, setPendingSteps] = React.useState<InteractiveInputStep[]>([]);
-  const [currentStepIdx, setCurrentStepIdx] = React.useState(0);
-  const [collectedInputs, setCollectedInputs] = React.useState<string[]>([]);
-  const [showShortcutsModal, setShowShortcutsModal] = React.useState(false);
-  const [output, setOutput] = React.useState<string | null>(null);
-  const [isRunning, setIsRunning] = React.useState(false);
-  const [status, setStatus] = React.useState<"idle" | "running" | "success" | "error">("idle");
-
-  // kabari komponen induk saat status kecocokan kode latihan berubah
-  React.useEffect(() => {
-    if (onPracticeMatchChange) {
-      onPracticeMatchChange({
-        isMatched,
-        matchPercentage,
-        code,
-        hasRunSuccess: status === "success",
-      });
+    if (disableDraftStorage && initialCode !== undefined) {
+      return initialCode;
     }
-  }, [isMatched, matchPercentage, code, status, onPracticeMatchChange]);
-  const [duration, setDuration] = React.useState<string | null>(null);
-  const [copied, setCopied] = React.useState(false);
-  const [savedTooltip, setSavedTooltip] = React.useState(false);
-  const [isFullscreen, setIsFullscreen] = React.useState(false);
-  const [mounted, setMounted] = React.useState(false);
+    return getStarterCodePlaceholder(canonicalLang, initialCode);
+  }, [canonicalLang, initialCode, targetCode, disableDraftStorage]);
 
-  React.useEffect(() => {
-    setMounted(true);
+  const [code, setCode] = useState<string>(resolvedStarterCode);
+  const [draftRestored, setDraftRestored] = useState(false);
+
+  // tab aktif khusus mode web 3 file
+  const [activeWebTab, setActiveWebTab] = useState<WebFileTab>("html");
+  const [targetWebTab, setTargetWebTab] = useState<WebFileTab>("html");
+
+  // status eksekusi dan terminal
+  const [isRunning, setIsRunning] = useState(false);
+  const [executionStatusText, setExecutionStatusText] = useState<string | null>(null);
+  const [terminalEntries, setTerminalEntries] = useState<TerminalEntry[]>([]);
+  const [activeBottomTab, setActiveBottomTab] = useState<"output" | "preview">(
+    canonicalLang === "web" ? "preview" : "output"
+  );
+  const [webPreviewDoc, setWebPreviewDoc] = useState<string>("");
+  const [previewRenderKey, setPreviewRenderKey] = useState(0);
+  const [hasRunSuccess, setHasRunSuccess] = useState(false);
+
+  // input interaktif di terminal
+  const [interactiveSteps, setInteractiveSteps] = useState<InteractiveInputStep[]>([]);
+  const [currentStepIdx, setCurrentStepIdx] = useState(0);
+  const [collectedInputs, setCollectedInputs] = useState<string[]>([]);
+  const [currentInputValue, setCurrentInputValue] = useState("");
+  const [isWaitingInput, setIsWaitingInput] = useState(false);
+
+  // diagnostik dan modal pendukung
+  const [compilerDiagnostics, setCompilerDiagnostics] = useState<CodeDiagnostic[]>([]);
+  const [showTargetCode, setShowTargetCode] = useState(false);
+  const [showDiagnosticsList, setShowDiagnosticsList] = useState(false);
+  const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [isMounted, setIsMounted] = useState(false);
+
+  const cmRef = useRef<ReactCodeMirrorRef | null>(null);
+  const terminalScrollRef = useRef<HTMLDivElement>(null);
+  const terminalInputRef = useRef<HTMLInputElement>(null);
+  const draftKeyRef = useRef<string>("");
+
+  useEffect(() => {
+    setIsMounted(true);
+    setActiveBottomTab(canonicalLang === "web" ? "preview" : "output");
+  }, [canonicalLang]);
+
+  // urai bundel 3 file html css js dari string kode utama
+  const webBundle = useMemo<WebCodeBundle>(() => {
+    if (canonicalLang !== "web") {
+      return { html: "", css: "", js: "" };
+    }
+    return parseWebBundle(code);
+  }, [canonicalLang, code]);
+
+  const targetWebBundle = useMemo<WebCodeBundle>(() => {
+    if (canonicalLang !== "web" || !targetCode) {
+      return { html: "", css: "", js: "" };
+    }
+    return parseWebBundle(targetCode);
+  }, [canonicalLang, targetCode]);
+
+  const activeEditorValue = canonicalLang === "web" ? webBundle[activeWebTab] : code;
+
+  // pulihkan draf lokal bila peserta belum memiliki kode tersimpan di server
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (disableDraftStorage) {
+      setCode(resolvedStarterCode);
+      setDraftRestored(false);
+      return;
+    }
+
+    const key = `skillora_code_draft_${window.location.pathname}_${canonicalLang}_${title}`;
+    draftKeyRef.current = key;
+
+    if (!resolvedStarterCode) {
+      try {
+        const savedDraft = window.localStorage.getItem(key);
+        if (savedDraft && savedDraft.trim().length > 0) {
+          setCode(savedDraft);
+          setDraftRestored(true);
+          return;
+        }
+      } catch {
+        // abaikan gangguan akses penyimpanan lokal
+      }
+    }
+
+    setCode(resolvedStarterCode);
+    setDraftRestored(false);
+  }, [resolvedStarterCode, canonicalLang, title, disableDraftStorage]);
+
+  // simpan draf otomatis saat mengetik dengan jeda debounce
+  useEffect(() => {
+    if (disableDraftStorage || typeof window === "undefined" || !draftKeyRef.current) return;
+    const timer = window.setTimeout(() => {
+      try {
+        if (code.trim().length > 0) {
+          window.localStorage.setItem(draftKeyRef.current, code);
+        } else {
+          window.localStorage.removeItem(draftKeyRef.current);
+        }
+      } catch {
+        // abaikan batas kuota penyimpanan lokal
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [code, disableDraftStorage]);
+
+  // perbarui pratinjau web otomatis ketika ketiga file diubah
+  useEffect(() => {
+    if (canonicalLang !== "web") return;
+    const bundleToPreview = enableSlotHelper
+      ? parseWebBundle(resolveSlotExamplesForExecution(code))
+      : webBundle;
+    const hasAnyWebCode = Boolean(
+      bundleToPreview.html.trim() || bundleToPreview.css.trim() || bundleToPreview.js.trim()
+    );
+    if (!hasAnyWebCode) {
+      setWebPreviewDoc("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setWebPreviewDoc(buildWebBundleSrcDoc(bundleToPreview));
+    }, 380);
+    return () => window.clearTimeout(timer);
+  }, [canonicalLang, code, webBundle, enableSlotHelper]);
+
+  // pencocokan skrip dan patokan target kode tetap dipertahankan
+  const { matchPercentage, isMatched, slotIssues = [] } = useMemo(() => {
+    if (!targetCode) return { matchPercentage: 100, isMatched: true, slotIssues: [] as string[] };
+    return calculateCodeMatch(code, targetCode, dynamicValues || [], canonicalLang);
+  }, [code, targetCode, dynamicValues, canonicalLang]);
+
+  const detectedAdminSlots = useMemo(() => {
+    return enableSlotHelper ? extractCustomSlots(code) : [];
+  }, [enableSlotHelper, code]);
+
+  const targetHasSlots = useMemo(() => {
+    return Boolean(targetCode && hasCustomSlots(targetCode));
+  }, [targetCode]);
+
+  useEffect(() => {
+    onPracticeMatchChange?.({
+      isMatched,
+      matchPercentage,
+      code,
+      hasRunSuccess,
+      slotIssues,
+    });
+  }, [isMatched, matchPercentage, code, hasRunSuccess, slotIssues, onPracticeMatchChange]);
+
+  // terima log konsol dari iframe pratinjau web secara aman
+  useEffect(() => {
+    const handlePreviewMessage = (event: MessageEvent) => {
+      const payload = event.data;
+      if (!payload || payload.source !== "skillora-web-preview") return;
+      const level = payload.level === "error" ? "error" : payload.level === "info" ? "info" : "output";
+      setTerminalEntries((prev) => [...prev, { type: level, text: String(payload.message || "") }]);
+    };
+    window.addEventListener("message", handlePreviewMessage);
+    return () => window.removeEventListener("message", handlePreviewMessage);
   }, []);
 
-  // referensi elemen masukan baris terminal
-  const terminalInputRef = React.useRef<HTMLInputElement>(null);
-
-  // kunci scroll halaman saat mode layar penuh aktif
-  React.useEffect(() => {
-    if (isFullscreen) {
-      const originalOverflow = document.body.style.overflow;
-      document.body.style.overflow = "hidden";
-      return () => {
-        document.body.style.overflow = originalOverflow;
-      };
+  // diagnostik sintaks lokal non blokir
+  const syntaxDiagnostics = useMemo(() => {
+    if (canonicalLang === "web") {
+      if (activeWebTab === "css") return [];
+      const diagLang = activeWebTab === "js" ? "javascript" : "web";
+      return analyzeCodeSyntax(activeEditorValue, diagLang);
     }
+    return analyzeCodeSyntax(code, canonicalLang);
+  }, [code, canonicalLang, activeWebTab, activeEditorValue]);
+
+  const allDiagnostics = useMemo(() => {
+    const merged = [...compilerDiagnostics];
+    for (const diag of syntaxDiagnostics) {
+      if (!merged.some((existing) => existing.line === diag.line && existing.message === diag.message)) {
+        merged.push(diag);
+      }
+    }
+    return merged.sort((a, b) => a.line - b.line);
+  }, [syntaxDiagnostics, compilerDiagnostics]);
+
+  // gulir otomatis terminal dan fokus ke input jika menunggu jawaban pengguna
+  useEffect(() => {
+    if (terminalScrollRef.current) {
+      terminalScrollRef.current.scrollTop = terminalScrollRef.current.scrollHeight;
+    }
+    if (isWaitingInput) {
+      terminalInputRef.current?.focus();
+    }
+  }, [terminalEntries, isWaitingInput]);
+
+  // keluar layar penuh dengan tombol esc
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setIsFullscreen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
   }, [isFullscreen]);
 
-  // deteksi apakah kode membutuhkan input pengguna cin atau input
-  const codeNeedsInput = React.useMemo(() => {
-    const lowerLang = (language || "").toLowerCase();
-    if (lowerLang.includes("python") || lowerLang === "py") {
-      return /\b(?:input\s*\(|sys\.stdin)/.test(code);
-    }
-    return /\b(?:cin\s*>>|getline\s*\(\s*cin|scanf\s*\()/i.test(code);
-  }, [code, language]);
-
-  // fitur pencarian dan penggantian teks di editor
-  const [showFind, setShowFind] = React.useState(false);
-  const [showReplace, setShowReplace] = React.useState(false);
-  const [findQuery, setFindQuery] = React.useState("");
-  const [replaceQuery, setReplaceQuery] = React.useState("");
-  const [findMatches, setFindMatches] = React.useState<number[]>([]);
-  const [currentMatchIndex, setCurrentMatchIndex] = React.useState(0);
-  const findInputRef = React.useRef<HTMLInputElement>(null);
-  const replaceInputRef = React.useRef<HTMLInputElement>(null);
-
-  const textareaRef = React.useRef<HTMLTextAreaElement>(null);
-  const preRef = React.useRef<HTMLPreElement>(null);
-  const lineNumbersRef = React.useRef<HTMLDivElement>(null);
-
-  // referensi posisi seleksi kursor yang akan diterapkan setelah pembaruan dom
-  const pendingSelectionRef = React.useRef<{ start: number; end: number } | null>(null);
-
-  // riwayat undo dan redo internal editor
-  const historyRef = React.useRef<{ code: string; start: number; end: number }[]>([
-    { code: resolvedStarterCode, start: 0, end: 0 },
-  ]);
-  const historyIndexRef = React.useRef<number>(0);
-  const isUndoRedoActionRef = React.useRef<boolean>(false);
-
-  // catat perubahan teks ke riwayat undo redo
-  const recordHistory = React.useCallback(
-    (newCode: string, newStart: number, newEnd: number) => {
-      if (isUndoRedoActionRef.current) return;
-      const history = historyRef.current.slice(0, historyIndexRef.current + 1);
-      history.push({ code: newCode, start: newStart, end: newEnd });
-      // batasi maksimal 50 langkah riwayat
-      if (history.length > 50) history.shift();
-      historyRef.current = history;
-      historyIndexRef.current = history.length - 1;
-    },
-    []
-  );
-
-  // sinkronkan kursor textarea secara presisi di fase layout effect sebelum paint
-  React.useLayoutEffect(() => {
-    if (pendingSelectionRef.current && textareaRef.current) {
-      const { start, end } = pendingSelectionRef.current;
-      textareaRef.current.focus();
-      textareaRef.current.setSelectionRange(start, end);
-      pendingSelectionRef.current = null;
-    }
-  }, [code]);
-
-  // diagnostik sintaks lokal dan kesalahan kompilasi
-  const [compilerDiagnostics, setCompilerDiagnostics] = React.useState<CodeDiagnostic[]>([]);
-
-  // sinkronkan kode saat materi atau kerangka kode berubah
-  React.useEffect(() => {
-    setCode(resolvedStarterCode);
-    setOutput(null);
-    setTerminalEntries([]);
-    setIsAwaitingInput(false);
-    setTerminalInput("");
-    setPendingSteps([]);
-    setCurrentStepIdx(0);
-    setCollectedInputs([]);
-    setStatus("idle");
-    setDuration(null);
-    setCompilerDiagnostics([]);
-    historyRef.current = [{ code: resolvedStarterCode, start: 0, end: 0 }];
-    historyIndexRef.current = 0;
-  }, [resolvedStarterCode]);
-
-  // analisis diagnostik sintaks kode lokal secara waktu nyata
-  const localDiagnostics = React.useMemo(() => {
-    return analyzeCodeSyntax(code, language);
-  }, [code, language]);
-
-  // gabungkan seluruh diagnostik sintaks lokal dan kompilasi
-  const allDiagnostics = React.useMemo(() => {
-    const map = new Map<number, CodeDiagnostic>();
-    localDiagnostics.forEach((d) => map.set(d.line, d));
-    compilerDiagnostics.forEach((d) => map.set(d.line, d));
-    return Array.from(map.values()).sort((a, b) => a.line - b.line);
-  }, [localDiagnostics, compilerDiagnostics]);
-
-  // fungsi untuk melompatkan kursor ke nomor baris tertentu
-  const scrollToLine = React.useCallback(
-    (lineNumber: number) => {
-      if (!textareaRef.current) return;
-      const lines = code.split("\n");
-      let charPos = 0;
-      for (let i = 0; i < Math.min(lineNumber - 1, lines.length); i++) {
-        charPos += lines[i].length + 1;
+  const handleCodeChange = useCallback(
+    (nextVal: string) => {
+      if (canonicalLang === "web") {
+        const nextBundle: WebCodeBundle = {
+          ...webBundle,
+          [activeWebTab]: nextVal,
+        };
+        const serialized = serializeWebBundle(nextBundle);
+        setCode(serialized);
+        onChange?.(serialized);
+      } else {
+        setCode(nextVal);
+        onChange?.(nextVal);
       }
-      textareaRef.current.focus();
-      textareaRef.current.selectionStart = charPos;
-      textareaRef.current.selectionEnd =
-        charPos + (lines[lineNumber - 1]?.length || 0);
-
-      const lineHeight = 22;
-      const targetScrollTop = Math.max(0, (lineNumber - 3) * lineHeight);
-      textareaRef.current.scrollTop = targetScrollTop;
+      if (compilerDiagnostics.length > 0) {
+        setCompilerDiagnostics([]);
+      }
     },
-    [code]
+    [canonicalLang, webBundle, activeWebTab, compilerDiagnostics.length, onChange]
   );
 
-  // hitung jumlah baris kode
-  const lineCount = React.useMemo(() => {
-    return Math.max(1, code.split("\n").length);
-  }, [code]);
-
-  // sorot sintaks kode dengan tema vscode dark+ dan garis bawah bergelombang merah untuk error
-  const highlightedHtml = React.useMemo(() => {
-    const baseHtml = highlightCode(code, language);
-    if (allDiagnostics.length === 0) return baseHtml;
-
-    const lines = baseHtml.split("\n");
-    const errorLines = new Map<number, CodeDiagnostic>();
-    allDiagnostics.forEach((d) => {
-      if (!errorLines.has(d.line)) errorLines.set(d.line, d);
+  const jumpToLine = useCallback((lineNumber: number) => {
+    const view = cmRef.current?.view;
+    if (!view) return;
+    const clampedLine = Math.min(Math.max(1, lineNumber), view.state.doc.lines);
+    const lineInfo = view.state.doc.line(clampedLine);
+    view.dispatch({
+      selection: { anchor: lineInfo.from },
+      scrollIntoView: true,
     });
-
-    return lines
-      .map((lineHtml, idx) => {
-        const lineNum = idx + 1;
-        const diag = errorLines.get(lineNum);
-        if (!diag) return lineHtml;
-
-        const isBlank = lineHtml.trim().length === 0;
-        const content = isBlank ? "&nbsp;&nbsp;" : lineHtml;
-        const escapedMsg = diag.message.replace(/"/g, "&quot;");
-        return `<span class="vscode-squiggly-error" title="${escapedMsg}">${content}</span>`;
-      })
-      .join("\n");
-  }, [code, language, allDiagnostics]);
-
-  // sinkronkan scroll pre dan nomor baris dengan textarea
-  const handleScroll = (e: React.UIEvent<HTMLTextAreaElement>) => {
-    const { scrollTop, scrollLeft } = e.currentTarget;
-    if (preRef.current) {
-      preRef.current.scrollTop = scrollTop;
-      preRef.current.scrollLeft = scrollLeft;
-    }
-    if (lineNumbersRef.current) {
-      lineNumbersRef.current.scrollTop = scrollTop;
-    }
-  };
-
-  // cari kecocokan teks saat query pencarian berubah
-  React.useEffect(() => {
-    if (!findQuery || !showFind) {
-      setFindMatches([]);
-      setCurrentMatchIndex(0);
-      return;
-    }
-    const matches: number[] = [];
-    const lowerCode = code.toLowerCase();
-    const lowerQuery = findQuery.toLowerCase();
-    let pos = 0;
-    while ((pos = lowerCode.indexOf(lowerQuery, pos)) !== -1) {
-      matches.push(pos);
-      pos += lowerQuery.length;
-    }
-    setFindMatches(matches);
-    setCurrentMatchIndex(0);
-
-    if (matches.length > 0 && textareaRef.current) {
-      const matchPos = matches[0];
-      textareaRef.current.focus();
-      textareaRef.current.selectionStart = matchPos;
-      textareaRef.current.selectionEnd = matchPos + findQuery.length;
-    }
-  }, [findQuery, code, showFind]);
-
-  // navigasi ke kecocokan pencarian berikutnya
-  const handleNextFindMatch = React.useCallback(() => {
-    if (findMatches.length === 0 || !textareaRef.current) return;
-    const nextIdx = (currentMatchIndex + 1) % findMatches.length;
-    setCurrentMatchIndex(nextIdx);
-    const pos = findMatches[nextIdx];
-    textareaRef.current.focus();
-    textareaRef.current.selectionStart = pos;
-    textareaRef.current.selectionEnd = pos + findQuery.length;
-  }, [findMatches, currentMatchIndex, findQuery.length]);
-
-  // navigasi ke kecocokan pencarian sebelumnya
-  const handlePrevFindMatch = React.useCallback(() => {
-    if (findMatches.length === 0 || !textareaRef.current) return;
-    const prevIdx = (currentMatchIndex - 1 + findMatches.length) % findMatches.length;
-    setCurrentMatchIndex(prevIdx);
-    const pos = findMatches[prevIdx];
-    textareaRef.current.focus();
-    textareaRef.current.selectionStart = pos;
-    textareaRef.current.selectionEnd = pos + findQuery.length;
-  }, [findMatches, currentMatchIndex, findQuery.length]);
-
-  // tutup bilah pencarian dan kembalikan fokus ke editor
-  const handleCloseFind = React.useCallback(() => {
-    setShowFind(false);
-    setShowReplace(false);
-    setFindQuery("");
-    setReplaceQuery("");
-    setFindMatches([]);
-    textareaRef.current?.focus();
+    view.focus();
   }, []);
 
-  // fungsi utilitas untuk memperbarui kode sekaligus menyetel posisi kursor secara presisi
-  const updateCodeAndSelection = React.useCallback(
-    (newCode: string, selStart: number, selEnd: number = selStart) => {
-      const clampedStart = Math.max(0, Math.min(newCode.length, selStart));
-      const clampedEnd = Math.max(0, Math.min(newCode.length, selEnd));
-      pendingSelectionRef.current = { start: clampedStart, end: clampedEnd };
-      recordHistory(newCode, clampedStart, clampedEnd);
-      setCode(newCode);
-      onChange?.(newCode);
+  const handleInsertCustomSlot = useCallback(
+    (slotType: CustomSlotType) => {
+      const defaultExample =
+        slotType === "angka" ? "20" : slotType === "bebas" ? "#0f3e2e" : "Nama Lengkap";
+      const view = cmRef.current?.view;
+
+      if (!view) {
+        const snippet = `{{${slotType}:${defaultExample}}}`;
+        const separator = activeEditorValue && !activeEditorValue.endsWith("\n") ? " " : "";
+        handleCodeChange(`${activeEditorValue}${separator}${snippet}`);
+        return;
+      }
+
+      const { from, to } = view.state.selection.main;
+      const selectedText = view.state.sliceDoc(from, to);
+
+      let insertText = `{{${slotType}:${defaultExample}}}`;
+      if (selectedText && !selectedText.includes("\n")) {
+        const quoteMatch = selectedText.match(/^(['"`])([\s\S]*)\1$/);
+        if (quoteMatch) {
+          const inner = quoteMatch[2].trim() || defaultExample;
+          insertText = `${quoteMatch[1]}{{${slotType}:${inner}}}${quoteMatch[1]}`;
+        } else {
+          insertText = `{{${slotType}:${selectedText.trim() || defaultExample}}}`;
+        }
+      }
+
+      view.dispatch({
+        changes: { from, to, insert: insertText },
+        selection: { anchor: from + insertText.length },
+      });
+      view.focus();
     },
-    [recordHistory, onChange]
+    [activeEditorValue, handleCodeChange]
   );
 
-  // ganti satu kecocokan teks aktif
-  const handleReplaceOne = React.useCallback(() => {
-    if (findMatches.length === 0 || !findQuery) return;
-    const matchPos = findMatches[currentMatchIndex];
-    const newCode = code.slice(0, matchPos) + replaceQuery + code.slice(matchPos + findQuery.length);
-    updateCodeAndSelection(newCode, matchPos + replaceQuery.length, matchPos + replaceQuery.length);
-  }, [findMatches, currentMatchIndex, findQuery, replaceQuery, code, updateCodeAndSelection]);
+  // eksekusi akhir setelah input interaktif terkumpul
+  const executeFinalProgram = useCallback(
+    async (inputsList: string[], isInteractiveMode: boolean, stepsRef: InteractiveInputStep[]) => {
+      const cmdLabel = getRunCommandLabel(canonicalLang, resolvedFileName);
+      const stdinText = inputsList.join("\n");
+      const runnableCode = enableSlotHelper ? resolveSlotExamplesForExecution(code) : code;
+      const runnableWebBundle = enableSlotHelper
+        ? parseWebBundle(resolveSlotExamplesForExecution(code))
+        : webBundle;
 
-  // ganti seluruh kecocokan teks sekaligus
-  const handleReplaceAll = React.useCallback(() => {
-    if (!findQuery) return;
-    const regex = new RegExp(findQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
-    const newCode = code.replace(regex, replaceQuery);
-    updateCodeAndSelection(newCode, 0, 0);
-  }, [findQuery, replaceQuery, code, updateCodeAndSelection]);
-
-  // toggle komentar baris ctrl slash
-  const handleToggleLineComment = React.useCallback(() => {
-    if (!textareaRef.current) return;
-    const target = textareaRef.current;
-    const start = target.selectionStart;
-    const end = target.selectionEnd;
-    const isSingle = start === end;
-    const { lineStart, lineEnd } = getLineBounds(code, start, end);
-    const block = code.slice(lineStart, lineEnd);
-    const lines = block.split("\n");
-
-    const lowerLang = (language || "").toLowerCase();
-    const commentPrefix = lowerLang.includes("python") || lowerLang === "py" ? "# " : "// ";
-    const trimmedPrefix = commentPrefix.trim();
-
-    // periksa apakah seluruh baris yang berisi teks sudah diawali komentar
-    const nonEmptyLines = lines.filter((l) => l.trim().length > 0);
-    const allCommented =
-      nonEmptyLines.length > 0 &&
-      nonEmptyLines.every((l) => l.trim().startsWith(trimmedPrefix));
-
-    let newLines: string[];
-    if (allCommented) {
-      // batalkan komentar
-      newLines = lines.map((l) => {
-        const match = l.match(new RegExp(`^(\\s*)${trimmedPrefix} ?`));
-        if (match) {
-          return l.slice(0, match[1].length) + l.slice(match[0].length);
-        }
-        return l;
-      });
-    } else {
-      // tambahkan komentar pada baris
-      let minIndent = Infinity;
-      lines.forEach((l) => {
-        if (l.trim().length > 0) {
-          const indentLen = (l.match(/^\s*/)?.[0] || "").length;
-          if (indentLen < minIndent) minIndent = indentLen;
-        }
-      });
-      if (minIndent === Infinity) minIndent = 0;
-
-      newLines = lines.map((l) => {
-        if (l.trim().length === 0) return l;
-        const leading = l.slice(0, minIndent);
-        const rest = l.slice(minIndent);
-        return leading + commentPrefix + rest;
-      });
-    }
-
-    const newBlock = newLines.join("\n");
-    const newCode = code.slice(0, lineStart) + newBlock + code.slice(lineEnd);
-
-    if (isSingle) {
-      // jika satu kursor pertahankan posisi kursor relatif tanpa menyeleksi baris penuh
-      const diff = newBlock.length - block.length;
-      const newCursor = Math.max(lineStart, Math.min(lineStart + newBlock.length, start + diff));
-      updateCodeAndSelection(newCode, newCursor, newCursor);
-    } else {
-      // jika seleksi multi baris pertahankan seluruh blok baris terseleksi
-      updateCodeAndSelection(newCode, lineStart, lineStart + newBlock.length);
-    }
-  }, [code, language, updateCodeAndSelection]);
-
-  // toggle komentar blok shift alt a
-  const handleToggleBlockComment = React.useCallback(() => {
-    if (!textareaRef.current) return;
-    const target = textareaRef.current;
-    const start = target.selectionStart;
-    const end = target.selectionEnd;
-
-    const lowerLang = (language || "").toLowerCase();
-    const isPy = lowerLang.includes("python") || lowerLang === "py";
-
-    if (start === end) {
-      // jika tanpa seleksi sisipkan komentar blok dan posisikan kursor di tengah
-      if (isPy) {
-        const insertText = '"""\n\n"""';
-        const newCode = code.slice(0, start) + insertText + code.slice(end);
-        updateCodeAndSelection(newCode, start + 4, start + 4);
-      } else {
-        const insertText = "/*  */";
-        const newCode = code.slice(0, start) + insertText + code.slice(end);
-        updateCodeAndSelection(newCode, start + 3, start + 3);
-      }
-      return;
-    }
-
-    const selected = code.slice(start, end);
-    if (isPy) {
-      if (selected.startsWith('"""') && selected.endsWith('"""')) {
-        const unwrapped = selected.slice(3, -3);
-        const newCode = code.slice(0, start) + unwrapped + code.slice(end);
-        updateCodeAndSelection(newCode, start, start + unwrapped.length);
-        return;
-      }
-      const wrapped = '"""\n' + selected + '\n"""';
-      const newCode = code.slice(0, start) + wrapped + code.slice(end);
-      updateCodeAndSelection(newCode, start, start + wrapped.length);
-    } else {
-      if (selected.startsWith("/*") && selected.endsWith("*/")) {
-        let unwrapped = selected.slice(2, -2);
-        if (unwrapped.startsWith(" ")) unwrapped = unwrapped.slice(1);
-        if (unwrapped.endsWith(" ")) unwrapped = unwrapped.slice(0, -1);
-        const newCode = code.slice(0, start) + unwrapped + code.slice(end);
-        updateCodeAndSelection(newCode, start, start + unwrapped.length);
-        return;
-      }
-      const wrapped = "/* " + selected + " */";
-      const newCode = code.slice(0, start) + wrapped + code.slice(end);
-      updateCodeAndSelection(newCode, start, start + wrapped.length);
-    }
-  }, [code, language, updateCodeAndSelection]);
-
-  // tangani indentasi dan outdentasi tab shift tab ctrl kurung siku
-  const handleIndent = React.useCallback(
-    (isOutdent: boolean, isTabKey: boolean) => {
-      const target = textareaRef.current;
-      if (!target) return;
-      const start = target.selectionStart;
-      const end = target.selectionEnd;
-      const isSingle = start === end;
-
-      // jika tombol tab biasa ditekan tanpa seleksi sisipkan empat spasi
-      if (isTabKey && isSingle && !isOutdent) {
-        const newCode = code.substring(0, start) + "    " + code.substring(end);
-        updateCodeAndSelection(newCode, start + 4, start + 4);
+      // mode web menggabungkan html css dan js ke iframe sandbox browser
+      if (canonicalLang === "web") {
+        setTerminalEntries([
+          { type: "cmd", text: cmdLabel },
+          { type: "info", text: "Merender gabungan index.html, style.css, dan script.js di pratinjau web..." },
+        ]);
+        setWebPreviewDoc(buildWebBundleSrcDoc(runnableWebBundle));
+        setPreviewRenderKey((prev) => prev + 1);
+        setActiveBottomTab("preview");
+        setHasRunSuccess(true);
         return;
       }
 
-      const { lineStart, lineEnd } = getLineBounds(code, start, end);
-      const block = code.slice(lineStart, lineEnd);
-      const lines = block.split("\n");
+      setIsRunning(true);
+      setActiveBottomTab("output");
+      setCompilerDiagnostics([]);
 
-      let removedSpacesFirstLine = 0;
-      let newLines: string[];
-
-      if (isOutdent) {
-        newLines = lines.map((l, idx) => {
-          const match = l.match(/^ {1,4}/);
-          if (match) {
-            if (idx === 0) removedSpacesFirstLine = match[0].length;
-            return l.slice(match[0].length);
-          }
-          return l;
-        });
-      } else {
-        newLines = lines.map((l) => "    " + l);
+      if (!isInteractiveMode) {
+        setTerminalEntries([{ type: "cmd", text: cmdLabel }]);
       }
-
-      const newBlock = newLines.join("\n");
-      const newCode = code.slice(0, lineStart) + newBlock + code.slice(lineEnd);
-
-      if (isSingle) {
-        const diff = isOutdent ? -removedSpacesFirstLine : 4;
-        const newCursor = Math.max(lineStart, Math.min(lineStart + newBlock.length, start + diff));
-        updateCodeAndSelection(newCode, newCursor, newCursor);
-      } else {
-        updateCodeAndSelection(newCode, lineStart, lineStart + newBlock.length);
-      }
-    },
-    [code, updateCodeAndSelection]
-  );
-
-  // salin kode ke clipboard
-  const handleCopyCode = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // fallback jika clipboard api ditolak browser
-    }
-  };
-
-  // bersihkan dan kembalikan terminal ke kondisi standby
-  const handleClearTerminal = React.useCallback(() => {
-    setTerminalEntries([]);
-    setIsAwaitingInput(false);
-    setTerminalInput("");
-    setPendingSteps([]);
-    setCurrentStepIdx(0);
-    setCollectedInputs([]);
-    setStatus("idle");
-    setOutput(null);
-  }, []);
-
-  // reset kode ke kerangka awal
-  const handleResetCode = () => {
-    setCode(resolvedStarterCode);
-    handleClearTerminal();
-    recordHistory(resolvedStarterCode, 0, 0);
-  };
-
-  // jalankan kode melalui terminal konsol interaktif
-  const handleRunCode = React.useCallback(async () => {
-    if (!code.trim() || isRunning) return;
-
-    setCompilerDiagnostics([]);
-    setStatus("running");
-    setIsRunning(true);
-    setIsAwaitingInput(false);
-    setTerminalInput("");
-    setDuration(null);
-
-    const commandEntry: TerminalEntry = {
-      id: `cmd-${Date.now()}`,
-      text: "$ ./main",
-      type: "cmd",
-    };
-
-    // periksa diagnostik sintaks lokal sebelum kompilasi
-    if (allDiagnostics.length > 0) {
-      const firstErr = allDiagnostics[0];
-      const errorEntry: TerminalEntry = {
-        id: `err-${Date.now()}`,
-        text: `main.cpp:${firstErr.line}: error: ${firstErr.message}`,
-        type: "err",
-      };
-      const sysEntry: TerminalEntry = {
-        id: `sys-${Date.now()}`,
-        text: "\n[Kompilasi dibatalkan karena kesalahan sintaks]",
-        type: "sys",
-      };
-      setTerminalEntries([commandEntry, errorEntry, sysEntry]);
-      setStatus("error");
-      setIsRunning(false);
-      return;
-    }
-
-    // analisis apakah program membutuhkan masukan pengguna cin atau input
-    const steps = parseInteractiveSteps(code, language);
-
-    if (steps.length > 0) {
-      // program membutuhkan masukan pengguna secara interaktif
-      setPendingSteps(steps);
-      setCurrentStepIdx(0);
-      setCollectedInputs([]);
-
-      const step = steps[0];
-      const initialEntries: TerminalEntry[] = [commandEntry];
-
-      if (step.promptOutput) {
-        initialEntries.push({
-          id: `prompt-${Date.now()}`,
-          text: step.promptOutput,
-          type: "out",
-        });
-      }
-
-      setTerminalEntries(initialEntries);
-      setIsAwaitingInput(true);
-      setTimeout(() => {
-        terminalInputRef.current?.focus();
-      }, 50);
-      return;
-    }
-
-    // program berjalan langsung tanpa masukan pengguna
-    setTerminalEntries([commandEntry]);
-
-    try {
-      const res = await fetch("/api/code/run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          language,
-          code,
-          stdin: "",
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Gagal mengeksekusi kode program");
-      }
-
-      const isSuccess = Boolean(data.success);
-      setDuration(data.duration || null);
-      setStatus(isSuccess ? "success" : "error");
-
-      const outEntry: TerminalEntry = {
-        id: `out-${Date.now()}`,
-        text: data.output || "Program berhasil dijalankan tanpa output.",
-        type: isSuccess ? "out" : "err",
-      };
-
-      const sysEntry: TerminalEntry = {
-        id: `sys-${Date.now()}`,
-        text: `\n[Program selesai dieksekusi dengan kode keluar ${data.exitCode ?? (isSuccess ? 0 : 1)}]`,
-        type: "sys",
-      };
-
-      setTerminalEntries([commandEntry, outEntry, sysEntry]);
-
-      if (!isSuccess && data.output) {
-        setCompilerDiagnostics(parseCompilerErrors(data.output));
-      }
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : "Terjadi kesalahan kompilasi";
-      setTerminalEntries([
-        commandEntry,
-        { id: `err-${Date.now()}`, text: `Error: ${errMsg}`, type: "err" },
-        { id: `sys-${Date.now()}`, text: "\n[Eksekusi program gagal]", type: "sys" },
-      ]);
-      setStatus("error");
-    } finally {
-      setIsRunning(false);
-    }
-  }, [code, isRunning, language, allDiagnostics]);
-
-  // kirim masukan interaktif saat pengguna menekan tombol enter di terminal
-  const handleTerminalSubmit = React.useCallback(
-    async (inputValue: string) => {
-      if (!isAwaitingInput) return;
-
-      const val = inputValue;
-      const newCollected = [...collectedInputs, val];
-      setCollectedInputs(newCollected);
-      setTerminalInput("");
-
-      // catat masukan yang diketik pengguna ke baris konsol
-      const inputEntry: TerminalEntry = {
-        id: `in-${Date.now()}`,
-        text: val,
-        type: "out",
-      };
-
-      const updatedEntries = [...terminalEntries, inputEntry];
-
-      // periksa apakah masih ada langkah masukan berikutnya
-      const nextIdx = currentStepIdx + 1;
-      if (nextIdx < pendingSteps.length) {
-        setCurrentStepIdx(nextIdx);
-        const nextStep = pendingSteps[nextIdx];
-
-        if (nextStep.promptOutput) {
-          updatedEntries.push({
-            id: `prompt-${Date.now()}`,
-            text: nextStep.promptOutput,
-            type: "out",
-          });
-        }
-
-        setTerminalEntries(updatedEntries);
-        setTimeout(() => {
-          terminalInputRef.current?.focus();
-        }, 50);
-        return;
-      }
-
-      // seluruh masukan telah terpenuhi selesaikan eksekusi program di server
-      setIsAwaitingInput(false);
-      const fullStdin = newCollected.join("\n") + "\n";
-
-      updatedEntries.push({
-        id: `sys-running-${Date.now()}`,
-        text: "\n[Menyelesaikan eksekusi program...]",
-        type: "sys",
-      });
-      setTerminalEntries(updatedEntries);
 
       try {
-        const res = await fetch("/api/code/run", {
+        // mode python memprioritaskan pyodide wasm di browser
+        if (canonicalLang === "python") {
+          setExecutionStatusText(
+            isPyodideReady() ? "Menjalankan Python..." : "Memuat runtime Python (Pyodide)..."
+          );
+          try {
+            const pyResult = await runPythonWithPyodide(runnableCode, stdinText);
+            if (pyResult.error) {
+              setHasRunSuccess(false);
+              setTerminalEntries((prev) => [
+                ...prev,
+                ...(pyResult.output ? [{ type: "output" as const, text: pyResult.output }] : []),
+                { type: "error" as const, text: pyResult.error || "Terjadi kesalahan eksekusi Python." },
+              ]);
+              setCompilerDiagnostics(parseCompilerErrors(pyResult.error));
+              return;
+            }
+
+            const rawOut = pyResult.output || "";
+            const cleanedOut = isInteractiveMode
+              ? extractFinalProgramOutput(rawOut, stepsRef)
+              : rawOut;
+
+            setHasRunSuccess(true);
+            setTerminalEntries((prev) => [
+              ...prev,
+              {
+                type: "output",
+                text: cleanedOut.trim() ? cleanedOut : "(Program selesai tanpa keluaran teks)",
+              },
+              { type: "info", text: "Dieksekusi langsung di browser via Pyodide WebAssembly" },
+            ]);
+            return;
+          } catch (pyLoadErr) {
+            // lanjutkan ke server cadangan jika cdn pyodide tidak terjangkau
+            setTerminalEntries((prev) => [
+              ...prev,
+              {
+                type: "info",
+                text:
+                  pyLoadErr instanceof Error
+                    ? `${pyLoadErr.message}. Beralih ke runner server...`
+                    : "Beralih ke runner server...",
+              },
+            ]);
+          }
+        }
+
+        // eksekusi melalui server api untuk c++ javascript java atau cadangan python
+        setExecutionStatusText("Mengompilasi dan menjalankan...");
+        const response = await fetch("/api/code/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            language,
-            code,
-            stdin: fullStdin,
+            language: canonicalLang,
+            code: runnableCode,
+            stdin: stdinText,
           }),
         });
 
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || "Gagal mengeksekusi program");
+        const data = await response.json();
+
+        if (!response.ok || data.error) {
+          const errorText = String(data.error || "Gagal menjalankan kode pada server.");
+          setHasRunSuccess(false);
+          setCompilerDiagnostics(parseCompilerErrors(errorText));
+          setTerminalEntries((prev) => [
+            ...prev,
+            { type: "error", text: errorText },
+          ]);
+          return;
         }
 
-        const isSuccess = Boolean(data.success);
-        setDuration(data.duration || null);
-        setStatus(isSuccess ? "success" : "error");
+        const rawOutput = String(data.output || "");
+        const displayOutput = isInteractiveMode
+          ? extractFinalProgramOutput(rawOutput, stepsRef)
+          : rawOutput;
 
-        // ekstrak hasil akhir tanpa menduplikasi prompt awal yang sudah tampil di konsol
-        const cleanFinalOutput = extractFinalProgramOutput(data.output || "", pendingSteps);
-        const finalEntries = updatedEntries.filter((e) => !e.id.startsWith("sys-running-"));
-
-        if (cleanFinalOutput.trim()) {
-          finalEntries.push({
-            id: `out-final-${Date.now()}`,
-            text: cleanFinalOutput,
-            type: isSuccess ? "out" : "err",
-          });
-        }
-
-        finalEntries.push({
-          id: `sys-done-${Date.now()}`,
-          text: `\n[Program selesai dieksekusi dengan kode keluar ${data.exitCode ?? (isSuccess ? 0 : 1)}]`,
-          type: "sys",
-        });
-
-        setTerminalEntries(finalEntries);
-
-        if (!isSuccess && data.output) {
-          setCompilerDiagnostics(parseCompilerErrors(data.output));
-        }
-      } catch (err: unknown) {
-        const errMsg = err instanceof Error ? err.message : "Terjadi kesalahan";
-        setTerminalEntries([
-          ...updatedEntries.filter((e) => !e.id.startsWith("sys-running-")),
-          { id: `err-${Date.now()}`, text: `Error: ${errMsg}`, type: "err" },
-          { id: `sys-${Date.now()}`, text: "\n[Eksekusi program gagal]", type: "sys" },
+        setHasRunSuccess(true);
+        setTerminalEntries((prev) => [
+          ...prev,
+          {
+            type: "output",
+            text: displayOutput.trim() ? displayOutput : "(Program selesai tanpa keluaran teks)",
+          },
+          ...(data.mode === "simulator"
+            ? [{ type: "info" as const, text: "Berjalan pada simulator cadangan lokal" }]
+            : []),
         ]);
-        setStatus("error");
+      } catch (networkErr: unknown) {
+        const message =
+          networkErr instanceof Error ? networkErr.message : "Terjadi kesalahan jaringan saat menjalankan kode.";
+        setHasRunSuccess(false);
+        setTerminalEntries((prev) => [...prev, { type: "error", text: message }]);
       } finally {
         setIsRunning(false);
+        setExecutionStatusText(null);
       }
     },
-    [isAwaitingInput, collectedInputs, terminalEntries, currentStepIdx, pendingSteps, code, language]
+    [canonicalLang, code, webBundle, resolvedFileName, enableSlotHelper]
   );
 
-  // tangani seluruh pintasan keyboard editor secara komprehensif
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    const target = e.currentTarget;
-    const start = target.selectionStart;
-    const end = target.selectionEnd;
-    const isMac = typeof navigator !== "undefined" && navigator.platform.toUpperCase().indexOf("MAC") >= 0;
-    const ctrlOrCmd = isMac ? e.metaKey : e.ctrlKey;
+  // pemicu utama tombol jalankan kode tanpa memblokir diagnostik heuristik
+  const handleRunCode = useCallback(() => {
+    if (isRunning) return;
+    setIsWaitingInput(false);
+    setCollectedInputs([]);
+    setCurrentStepIdx(0);
 
-    // 1 f5 atau ctrl enter untuk langsung mengeksekusi kode program
-    if ((ctrlOrCmd && e.key === "Enter") || e.key === "F5") {
-      e.preventDefault();
-      handleRunCode();
-      return;
-    }
-
-    // 2 ctrl s untuk menyimpan kode dan mencegah dialog peramban
-    if (ctrlOrCmd && !e.shiftKey && !e.altKey && (e.key === "s" || e.key === "S" || e.code === "KeyS")) {
-      e.preventDefault();
-      recordHistory(code, start, end);
-      setSavedTooltip(true);
-      setTimeout(() => setSavedTooltip(false), 1500);
-      return;
-    }
-
-    // 3 ctrl shift enter untuk menyisipkan baris baru di atas baris saat ini
-    if (ctrlOrCmd && e.shiftKey && e.key === "Enter") {
-      e.preventDefault();
-      const { lineStart } = getLineBounds(code, start, end);
-      const currentLineText = code.slice(lineStart, start);
-      const leadingIndent = currentLineText.match(/^\s*/)?.[0] || "";
-      const insertText = leadingIndent + "\n";
-      const newCode = code.slice(0, lineStart) + insertText + code.slice(lineStart);
-      const newPos = lineStart + leadingIndent.length;
-      updateCodeAndSelection(newCode, newPos, newPos);
-      return;
-    }
-
-    // 4 shift enter untuk membuat baris baru di bawah baris saat ini tanpa memotong teks
-    if (!ctrlOrCmd && e.shiftKey && e.key === "Enter") {
-      e.preventDefault();
-      const { lineStart, lineEnd } = getLineBounds(code, start, end);
-      const lineText = code.slice(lineStart, lineEnd);
-      const leadingIndent = lineText.match(/^\s*/)?.[0] || "";
-      const insertText = "\n" + leadingIndent;
-      const newCode = code.slice(0, lineEnd) + insertText + code.slice(lineEnd);
-      const newPos = lineEnd + insertText.length;
-      updateCodeAndSelection(newCode, newPos, newPos);
-      return;
-    }
-
-    // 5 ctrl f untuk membuka bilah pencarian teks
-    if (ctrlOrCmd && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F" || e.code === "KeyF")) {
-      e.preventDefault();
-      setShowFind(true);
-      setShowReplace(false);
-      if (start !== end) {
-        setFindQuery(code.slice(start, end));
-      }
-      setTimeout(() => {
-        findInputRef.current?.focus();
-        findInputRef.current?.select();
-      }, 50);
-      return;
-    }
-
-    // 6 ctrl h untuk membuka bilah pencarian dan penggantian teks
-    if (ctrlOrCmd && !e.shiftKey && !e.altKey && (e.key === "h" || e.key === "H" || e.code === "KeyH")) {
-      e.preventDefault();
-      setShowFind(true);
-      setShowReplace(true);
-      if (start !== end) {
-        setFindQuery(code.slice(start, end));
-      }
-      setTimeout(() => {
-        findInputRef.current?.focus();
-        findInputRef.current?.select();
-      }, 50);
-      return;
-    }
-
-    // 7 escape untuk menutup bilah pencarian teks atau keluar dari mode layar penuh
-    if (e.key === "Escape") {
-      if (showFind) {
-        e.preventDefault();
-        handleCloseFind();
+    if (canonicalLang === "web") {
+      const hasAnyWebCode = Boolean(
+        webBundle.html.trim() || webBundle.css.trim() || webBundle.js.trim()
+      );
+      if (!hasAnyWebCode) {
+        setTerminalEntries([
+          { type: "error", text: "Ketiga file (HTML, CSS, JS) masih kosong. Tulis kode terlebih dahulu." },
+        ]);
+        setActiveBottomTab("output");
         return;
       }
-      if (isFullscreen) {
-        e.preventDefault();
-        setIsFullscreen(false);
-        return;
-      }
-    }
-
-    // 8 ctrl d untuk memilih kata di bawah kursor atau melompat ke kecocokan berikutnya
-    if (ctrlOrCmd && !e.shiftKey && !e.altKey && (e.key === "d" || e.key === "D" || e.code === "KeyD")) {
-      e.preventDefault();
-      if (start === end) {
-        let wordStart = start;
-        while (wordStart > 0 && /[a-zA-Z0-9_]/.test(code[wordStart - 1])) {
-          wordStart--;
-        }
-        let wordEnd = end;
-        while (wordEnd < code.length && /[a-zA-Z0-9_]/.test(code[wordEnd])) {
-          wordEnd++;
-        }
-        if (wordStart < wordEnd) {
-          target.setSelectionRange(wordStart, wordEnd);
-          pendingSelectionRef.current = { start: wordStart, end: wordEnd };
-        }
-      } else {
-        const selected = code.slice(start, end);
-        let nextPos = code.indexOf(selected, end);
-        if (nextPos === -1) {
-          nextPos = code.indexOf(selected, 0);
-        }
-        if (nextPos !== -1) {
-          target.setSelectionRange(nextPos, nextPos + selected.length);
-          pendingSelectionRef.current = { start: nextPos, end: nextPos + selected.length };
-        }
-      }
+      void executeFinalProgram([], false, []);
       return;
     }
 
-    // 9 ctrl z untuk undo riwayat pengetikan
-    if (ctrlOrCmd && !e.shiftKey && (e.key === "z" || e.key === "Z" || e.code === "KeyZ")) {
-      e.preventDefault();
-      if (historyIndexRef.current > 0) {
-        historyIndexRef.current -= 1;
-        const item = historyRef.current[historyIndexRef.current];
-        isUndoRedoActionRef.current = true;
-        pendingSelectionRef.current = { start: item.start, end: item.end };
-        setCode(item.code);
-        setTimeout(() => {
-          isUndoRedoActionRef.current = false;
-        }, 50);
-      }
+    if (!code.trim()) {
+      setTerminalEntries([
+        { type: "error", text: "Editor masih kosong. Tulis beberapa baris kode terlebih dahulu." },
+      ]);
+      setActiveBottomTab("output");
       return;
     }
 
-    // 10 ctrl y atau ctrl shift z untuk redo riwayat pengetikan
-    if (
-      (ctrlOrCmd && (e.key === "y" || e.key === "Y" || e.code === "KeyY")) ||
-      (ctrlOrCmd && e.shiftKey && (e.key === "z" || e.key === "Z" || e.code === "KeyZ"))
-    ) {
-      e.preventDefault();
-      if (historyIndexRef.current < historyRef.current.length - 1) {
-        historyIndexRef.current += 1;
-        const item = historyRef.current[historyIndexRef.current];
-        isUndoRedoActionRef.current = true;
-        pendingSelectionRef.current = { start: item.start, end: item.end };
-        setCode(item.code);
-        setTimeout(() => {
-          isUndoRedoActionRef.current = false;
-        }, 50);
-      }
+    const runnableForSteps = enableSlotHelper ? resolveSlotExamplesForExecution(code) : code;
+    const steps = parseInteractiveSteps(runnableForSteps, canonicalLang);
+    if (steps.length > 0) {
+      setInteractiveSteps(steps);
+      setCurrentStepIdx(0);
+      setCollectedInputs([]);
+      setCurrentInputValue("");
+      setIsWaitingInput(true);
+      setActiveBottomTab("output");
+      setTerminalEntries([
+        { type: "cmd", text: getRunCommandLabel(canonicalLang, resolvedFileName) },
+        {
+          type: "info",
+          text: `Mode input interaktif aktif (${steps.length} masukan terdeteksi). Ketik nilai lalu tekan Enter.`,
+        },
+        {
+          type: "prompt",
+          text:
+            steps[0].promptOutput ||
+            (steps[0].varName ? `Masukkan nilai ${steps[0].varName}: ` : "Masukkan nilai: "),
+        },
+      ]);
       return;
     }
 
-    // 11 ctrl l untuk menyeleksi seluruh baris saat ini
-    if (ctrlOrCmd && !e.shiftKey && !e.altKey && (e.key === "l" || e.key === "L" || e.code === "KeyL")) {
-      e.preventDefault();
-      const { lineStart, lineEnd } = getLineBounds(code, start, end);
-      const nextPos = lineEnd < code.length && code[lineEnd] === "\n" ? lineEnd + 1 : lineEnd;
-      target.setSelectionRange(lineStart, nextPos);
-      pendingSelectionRef.current = { start: lineStart, end: nextPos };
-      return;
-    }
+    setInteractiveSteps([]);
+    void executeFinalProgram([], false, []);
+  }, [isRunning, code, canonicalLang, webBundle, resolvedFileName, enableSlotHelper, executeFinalProgram]);
 
-    // 12 shift alt panah bawah untuk menduplikasi baris ke bawah
-    if (e.shiftKey && e.altKey && (e.key === "ArrowDown" || e.code === "ArrowDown")) {
-      e.preventDefault();
-      const { lineStart, lineEnd } = getLineBounds(code, start, end);
-      const block = code.slice(lineStart, lineEnd);
-      const newCode = code.slice(0, lineEnd) + "\n" + block + code.slice(lineEnd);
-      const offset = block.length + 1;
-      updateCodeAndSelection(newCode, start + offset, end + offset);
-      return;
-    }
+  const handleInteractiveInputSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isWaitingInput) return;
 
-    // 13 shift alt panah atas untuk menduplikasi baris ke atas
-    if (e.shiftKey && e.altKey && (e.key === "ArrowUp" || e.code === "ArrowUp")) {
-      e.preventDefault();
-      const { lineStart, lineEnd } = getLineBounds(code, start, end);
-      const block = code.slice(lineStart, lineEnd);
-      const newCode = code.slice(0, lineStart) + block + "\n" + code.slice(lineStart);
-      updateCodeAndSelection(newCode, start, end);
-      return;
-    }
+    const val = currentInputValue;
+    const nextCollected = [...collectedInputs, val];
+    setCollectedInputs(nextCollected);
+    setCurrentInputValue("");
 
-    // 14 alt panah bawah untuk memindahkan baris ke bawah
-    if (!e.shiftKey && e.altKey && (e.key === "ArrowDown" || e.code === "ArrowDown")) {
-      e.preventDefault();
-      const { lineStart, lineEnd } = getLineBounds(code, start, end);
-      if (lineEnd >= code.length) return;
-
-      let nextLineEnd = code.indexOf("\n", lineEnd + 1);
-      if (nextLineEnd === -1) nextLineEnd = code.length;
-
-      const block = code.slice(lineStart, lineEnd);
-      const nextLine = code.slice(lineEnd + 1, nextLineEnd);
-
-      const newCode =
-        code.slice(0, lineStart) + nextLine + "\n" + block + code.slice(nextLineEnd);
-      const offset = nextLine.length + 1;
-      updateCodeAndSelection(newCode, start + offset, end + offset);
-      return;
-    }
-
-    // 15 alt panah atas untuk memindahkan baris ke atas
-    if (!e.shiftKey && e.altKey && (e.key === "ArrowUp" || e.code === "ArrowUp")) {
-      e.preventDefault();
-      const { lineStart, lineEnd } = getLineBounds(code, start, end);
-      if (lineStart <= 0) return;
-
-      let prevLineStart = code.lastIndexOf("\n", lineStart - 2);
-      prevLineStart = prevLineStart === -1 ? 0 : prevLineStart + 1;
-
-      const prevLine = code.slice(prevLineStart, lineStart - 1);
-      const block = code.slice(lineStart, lineEnd);
-
-      const newCode =
-        code.slice(0, prevLineStart) + block + "\n" + prevLine + code.slice(lineEnd);
-      const offset = prevLine.length + 1;
-      updateCodeAndSelection(newCode, start - offset, end - offset);
-      return;
-    }
-
-    // 16 ctrl shift k untuk menghapus seluruh baris saat ini secara instan
-    if (ctrlOrCmd && e.shiftKey && (e.key === "k" || e.key === "K" || e.code === "KeyK")) {
-      e.preventDefault();
-      const { lineStart, lineEnd } = getLineBounds(code, start, end);
-      let newCode = "";
-      if (lineEnd < code.length && code[lineEnd] === "\n") {
-        newCode = code.slice(0, lineStart) + code.slice(lineEnd + 1);
-      } else if (lineStart > 0 && code[lineStart - 1] === "\n") {
-        newCode = code.slice(0, lineStart - 1) + code.slice(lineEnd);
-      } else {
-        newCode = "";
-      }
-      const nextPos = Math.max(0, Math.min(newCode.length, lineStart));
-      updateCodeAndSelection(newCode, nextPos, nextPos);
-      return;
-    }
-
-    // 17 ctrl slash untuk toggle komentar baris
-    const isSlashKey =
-      e.key === "/" ||
-      e.code === "Slash" ||
-      (e as any).keyCode === 191 ||
-      (e as any).which === 191;
-    if (ctrlOrCmd && !e.altKey && isSlashKey) {
-      e.preventDefault();
-      handleToggleLineComment();
-      return;
-    }
-
-    // 18 shift alt a untuk toggle komentar blok multi baris
-    if (e.shiftKey && e.altKey && (e.key === "a" || e.key === "A" || e.code === "KeyA")) {
-      e.preventDefault();
-      handleToggleBlockComment();
-      return;
-    }
-
-    // 19 ctrl c atau ctrl x tanpa seleksi untuk menyalin atau memotong seluruh baris
-    if (ctrlOrCmd && start === end) {
-      if (e.key === "c" || e.key === "C" || e.code === "KeyC") {
-        const { lineStart, lineEnd } = getLineBounds(code, start, end);
-        const lineText = code.slice(lineStart, lineEnd);
-        navigator.clipboard?.writeText(lineText + "\n").catch(() => {});
-        return;
-      }
-      if (e.key === "x" || e.key === "X" || e.code === "KeyX") {
-        e.preventDefault();
-        const { lineStart, lineEnd } = getLineBounds(code, start, end);
-        const lineText = code.slice(lineStart, lineEnd);
-        navigator.clipboard?.writeText(lineText + "\n").catch(() => {});
-        let newCode = "";
-        if (lineEnd < code.length && code[lineEnd] === "\n") {
-          newCode = code.slice(0, lineStart) + code.slice(lineEnd + 1);
-        } else if (lineStart > 0 && code[lineStart - 1] === "\n") {
-          newCode = code.slice(0, lineStart - 1) + code.slice(lineEnd);
-        } else {
-          newCode = "";
-        }
-        const nextPos = Math.max(0, Math.min(newCode.length, lineStart));
-        updateCodeAndSelection(newCode, nextPos, nextPos);
-        return;
-      }
-    }
-
-    // 20 tab dan shift tab untuk indentasi dan outdentasi kode
-    if (e.key === "Tab") {
-      e.preventDefault();
-      handleIndent(e.shiftKey, true);
-      return;
-    }
-
-    // 21 ctrl kurung siku untuk indent dan outdent baris
-    if (ctrlOrCmd && (e.key === "[" || e.key === "]")) {
-      e.preventDefault();
-      handleIndent(e.key === "[", false);
-      return;
-    }
-
-    // 22 pasangan otomatis tanda kurung kurawal siku dan tanda petik
-    const bracketPairs: Record<string, string> = {
-      "{": "}",
-      "(": ")",
-      "[": "]",
-      '"': '"',
-      "'": "'",
-      "`": "`",
-    };
-
-    if (bracketPairs[e.key]) {
-      const openChar = e.key;
-      const closeChar = bracketPairs[openChar];
-
-      // jika ada teks terseleksi bungkus teks dengan pasangan kurung atau petik
-      if (start !== end) {
-        e.preventDefault();
-        const selected = code.slice(start, end);
-        const newCode = code.slice(0, start) + openChar + selected + closeChar + code.slice(end);
-        updateCodeAndSelection(newCode, start + 1, end + 1);
-        return;
-      }
-
-      // jika petik dan karakter tepat di depan kursor sudah sama lewati karakter
-      if ((openChar === '"' || openChar === "'" || openChar === "`") && code[start] === openChar) {
-        e.preventDefault();
-        target.setSelectionRange(start + 1, start + 1);
-        pendingSelectionRef.current = { start: start + 1, end: start + 1 };
-        return;
-      }
-
-      // sisipkan pasangan tanda kurung dan letakkan kursor tepat di tengah
-      e.preventDefault();
-      const newCode = code.slice(0, start) + openChar + closeChar + code.slice(end);
-      updateCodeAndSelection(newCode, start + 1, start + 1);
-      return;
-    }
-
-    // 23 lewati karakter penutup jika karakter setelah kursor sudah sama
-    if (e.key === "}" || e.key === ")" || e.key === "]") {
-      if (start === end && code[start] === e.key) {
-        e.preventDefault();
-        target.setSelectionRange(start + 1, start + 1);
-        pendingSelectionRef.current = { start: start + 1, end: start + 1 };
-        return;
-      }
-    }
-
-    // 24 smart backspace untuk menghapus sepasang tanda kurung kosong
-    if (e.key === "Backspace" && start === end && start > 0 && start < code.length) {
-      const prevChar = code[start - 1];
-      const nextChar = code[start];
-      const matchPair =
-        (prevChar === "{" && nextChar === "}") ||
-        (prevChar === "(" && nextChar === ")") ||
-        (prevChar === "[" && nextChar === "]") ||
-        (prevChar === '"' && nextChar === '"') ||
-        (prevChar === "'" && nextChar === "'") ||
-        (prevChar === "`" && nextChar === "`");
-
-      if (matchPair) {
-        e.preventDefault();
-        const newCode = code.slice(0, start - 1) + code.slice(start + 1);
-        updateCodeAndSelection(newCode, start - 1, start - 1);
-        return;
-      }
-    }
-
-    // 25 smart enter untuk indentasi otomatis dan pemecahan kurung kurawal
-    if (e.key === "Enter" && !ctrlOrCmd && !e.shiftKey) {
-      const { lineStart } = getLineBounds(code, start, end);
-      const lineText = code.slice(lineStart, start);
-      const leadingIndent = lineText.match(/^\s*/)?.[0] || "";
-
-      // jika menekan enter tepat di antara kurung kurawal buka dan tutup
-      if (start === end && code[start - 1] === "{" && code[start] === "}") {
-        e.preventDefault();
-        const extraIndent = "    ";
-        const newCode =
-          code.slice(0, start) +
-          "\n" +
-          leadingIndent +
-          extraIndent +
-          "\n" +
-          leadingIndent +
-          code.slice(end);
-        const newCursor = start + 1 + leadingIndent.length + extraIndent.length;
-        updateCodeAndSelection(newCode, newCursor, newCursor);
-        return;
-      }
-
-      // jika baris diakhiri kurung kurawal buka tambah empat spasi indentasi
-      if (lineText.trim().endsWith("{")) {
-        e.preventDefault();
-        const extraIndent = "    ";
-        const insertText = "\n" + leadingIndent + extraIndent;
-        const newCode = code.slice(0, start) + insertText + code.slice(end);
-        const newCursor = start + insertText.length;
-        updateCodeAndSelection(newCode, newCursor, newCursor);
-        return;
-      }
-
-      // teruskan indentasi baris sebelumnya
-      if (leadingIndent.length > 0 && start === end) {
-        e.preventDefault();
-        const insertText = "\n" + leadingIndent;
-        const newCode = code.slice(0, start) + insertText + code.slice(end);
-        const newCursor = start + insertText.length;
-        updateCodeAndSelection(newCode, newCursor, newCursor);
-        return;
-      }
+    const nextIdx = currentStepIdx + 1;
+    if (nextIdx < interactiveSteps.length) {
+      setTerminalEntries((prev) => [
+        ...prev,
+        { type: "input", text: val },
+        {
+          type: "prompt",
+          text:
+            interactiveSteps[nextIdx].promptOutput ||
+            (interactiveSteps[nextIdx].varName
+              ? `Masukkan nilai ${interactiveSteps[nextIdx].varName}: `
+              : "Masukkan nilai: "),
+        },
+      ]);
+      setCurrentStepIdx(nextIdx);
+    } else {
+      setTerminalEntries((prev) => [...prev, { type: "input", text: val }]);
+      setIsWaitingInput(false);
+      void executeFinalProgram(nextCollected, true, interactiveSteps);
     }
   };
 
-  // tangani shortcut level kontainer editor untuk eksekusi kode f5 atau ctrl enter dari mana saja
-  const handleContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    const isMac = typeof navigator !== "undefined" && navigator.platform.toUpperCase().indexOf("MAC") >= 0;
-    const ctrlOrCmd = isMac ? e.metaKey : e.ctrlKey;
-
-    if ((ctrlOrCmd && e.key === "Enter") || e.key === "F5") {
-      e.preventDefault();
-      handleRunCode();
-      return;
+  const handleResetCode = () => {
+    setIsWaitingInput(false);
+    setCollectedInputs([]);
+    setInteractiveSteps([]);
+    setCompilerDiagnostics([]);
+    setTerminalEntries([]);
+    setWebPreviewDoc("");
+    setHasRunSuccess(false);
+    setDraftRestored(false);
+    if (!disableDraftStorage && typeof window !== "undefined" && draftKeyRef.current) {
+      try {
+        window.localStorage.removeItem(draftKeyRef.current);
+      } catch {
+        // abaikan error penghapusan penyimpanan lokal
+      }
     }
+    setCode(resolvedStarterCode);
+    onChange?.(resolvedStarterCode);
+  };
 
-    if (e.key === "Escape" && isFullscreen && !showFind && !showShortcutsModal) {
-      e.preventDefault();
-      setIsFullscreen(false);
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(activeEditorValue);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // abaikan gagal salin jika izin clipboard dibatasi
     }
   };
 
-  // tentukan nama berkas default sesuai bahasa
-  const defaultFileName = React.useMemo(() => {
-    if (fileName) return fileName;
-    const lower = language.toLowerCase();
-    if (lower.includes("python") || lower === "py") return "main.py";
-    if (lower.includes("web") || lower === "html") return "index.html";
-    if (lower.includes("js") || lower === "javascript") return "index.js";
-    return "main.cpp";
-  }, [fileName, language]);
+  // ekstensi codemirror 6 sesuai bahasa dan tab file aktif
+  const editorExtensions = useMemo<Extension[]>(() => {
+    const langExt = (() => {
+      if (canonicalLang === "web") {
+        if (activeWebTab === "css") return css();
+        if (activeWebTab === "js") return javascript({ jsx: false });
+        return html({ autoCloseTags: true, matchClosingTags: true });
+      }
+      switch (canonicalLang) {
+        case "python":
+          return python();
+        case "javascript":
+          return javascript({ jsx: true });
+        case "java":
+          return java();
+        case "cpp":
+        default:
+          return cpp();
+      }
+    })();
 
-  const isCodeModified = code !== resolvedStarterCode;
+    const cmLinter = linter(
+      (view) => {
+        if (canonicalLang === "web" && activeWebTab === "css") {
+          return [];
+        }
+        const text = enableSlotHelper
+          ? resolveSlotExamplesForExecution(view.state.doc.toString())
+          : view.state.doc.toString();
+        const diagLang =
+          canonicalLang === "web"
+            ? activeWebTab === "js"
+              ? "javascript"
+              : "web"
+            : canonicalLang;
+        const combined = [
+          ...analyzeCodeSyntax(text, diagLang),
+          ...compilerDiagnostics,
+        ];
+        const result: Diagnostic[] = [];
+        const totalLines = view.state.doc.lines;
 
-  const editorContent = (
+        for (const item of combined) {
+          const safeLine = Math.min(Math.max(1, item.line), totalLines);
+          const lineObj = view.state.doc.line(safeLine);
+          result.push({
+            from: lineObj.from,
+            to: Math.max(lineObj.from, lineObj.to),
+            severity: item.severity === "error" ? "error" : "warning",
+            message: item.message,
+          });
+        }
+        return result;
+      },
+      { delay: 300 }
+    );
+
+    const runShortcutKeymap = Prec.highest(
+      keymap.of([
+        {
+          key: "Mod-Enter",
+          run: () => {
+            handleRunCode();
+            return true;
+          },
+        },
+      ])
+    );
+
+    const customTheme = EditorView.theme({
+      "&": {
+        backgroundColor: "#141414",
+        color: "#e2e8f0",
+        fontSize: "13.5px",
+      },
+      ".cm-scroller": {
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        lineHeight: "1.65",
+      },
+      ".cm-gutters": {
+        backgroundColor: "#141414",
+        borderRight: "1px solid rgba(255, 255, 255, 0.08)",
+        color: "#64748b",
+      },
+      ".cm-activeLine": {
+        backgroundColor: "rgba(255, 255, 255, 0.03)",
+      },
+      ".cm-activeLineGutter": {
+        backgroundColor: "rgba(255, 255, 255, 0.06)",
+        color: "#cbd5e1",
+      },
+    });
+
+    return [
+      langExt,
+      lintGutter(),
+      cmLinter,
+      runShortcutKeymap,
+      EditorView.lineWrapping,
+      customTheme,
+    ];
+  }, [canonicalLang, activeWebTab, compilerDiagnostics, handleRunCode, enableSlotHelper]);
+
+  const highlightedTargetHtml = useMemo(() => {
+    if (!targetCode) return "";
+    if (canonicalLang === "web") {
+      const contentForTab = targetWebBundle[targetWebTab] || "";
+      const hlLang = targetWebTab === "js" ? "javascript" : "web";
+      return contentForTab.trim()
+        ? formatTargetCodeSlotsForDisplay(highlightCode(contentForTab.trim(), hlLang))
+        : "<span class='text-slate-500'>(Tidak ada kode target pada file ini)</span>";
+    }
+    return formatTargetCodeSlotsForDisplay(highlightCode(targetCode.trim(), canonicalLang));
+  }, [targetCode, canonicalLang, targetWebBundle, targetWebTab]);
+
+  const lineCount = useMemo(
+    () => (activeEditorValue ? activeEditorValue.split("\n").length : 1),
+    [activeEditorValue]
+  );
+  const errorCount = allDiagnostics.filter((d) => d.severity === "error").length;
+  const warningCount = allDiagnostics.filter((d) => d.severity !== "error").length;
+  const consoleLogCount = terminalEntries.filter(
+    (entry) => entry.type === "output" || entry.type === "error"
+  ).length;
+
+  const webTabDotColor = (tabKey: WebFileTab) => {
+    if (tabKey === "html") return "bg-orange-400";
+    if (tabKey === "css") return "bg-sky-400";
+    return "bg-amber-300";
+  };
+
+  const editorShell = (
     <div
-      onKeyDown={handleContainerKeyDown}
-      tabIndex={-1}
-      className={
-        isFullscreen
-          ? "fixed inset-0 z-[99999] bg-[#1e1e1e] text-[#d4d4d4] flex flex-col font-sans focus:outline-none w-screen h-screen m-0 p-0 rounded-none overflow-hidden"
-          : "w-full rounded-2xl bg-[#1e1e1e] border border-[#2d2d2d] text-[#d4d4d4] shadow-2xl overflow-hidden flex flex-col font-sans focus:outline-none"
-      }
+      className={`w-full flex flex-col border border-border rounded-2xl overflow-hidden bg-[#141414] text-slate-100 shadow-lg ${
+        isFullscreen ? "fixed inset-4 z-110 h-[calc(100vh-2rem)]" : ""
+      }`}
     >
-      {/* header toolbar editor bergaya vscode */}
-      <div className="bg-[#252526] border-b border-[#333333] flex flex-wrap items-center justify-between gap-3 px-3 py-2 sm:px-4">
-        {/* tab file aktif vscode */}
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-t-lg bg-[#1e1e1e] border-t border-x border-[#333333] text-stone-200 text-xs font-medium shadow-2xs">
-            <FileCode className="w-4 h-4 text-[#4ec9b0]" />
-            <span>{defaultFileName}</span>
-            {allDiagnostics.length > 0 ? (
-              <span
-                title={`${allDiagnostics.length} masalah sintaks terdeteksi`}
-                className="w-2 h-2 rounded-full bg-[#f14c4c] ml-1 animate-pulse"
-              />
-            ) : isCodeModified ? (
-              <span
-                title="Kode telah dimodifikasi (siap dijalankan)"
-                className="w-2 h-2 rounded-full bg-emerald-400 ml-1"
-              />
-            ) : null}
+      {/* tajuk atas editor kode */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 bg-[#1b1b1d] border-b border-white/10">
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-1.5 mr-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500/80" />
+            <span className="w-2.5 h-2.5 rounded-full bg-amber-500/80" />
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500/80" />
           </div>
+          <div className="flex items-center gap-2 min-w-0">
+            <Code2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span className="text-xs font-semibold text-white truncate">{title}</span>
+            <span className="px-2 py-0.5 rounded-lg bg-white/10 text-[11px] font-medium text-slate-300">
+              {resolvedFileName}
+            </span>
+          </div>
+          {draftRestored && (
+            <span className="px-2 py-0.5 rounded-lg bg-sky-500/15 text-sky-300 border border-sky-500/25 text-[11px] font-medium">
+              Draf dipulihkan
+            </span>
+          )}
+        </div>
 
-          {allDiagnostics.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* indikator kesesuaian struktur target kode */}
+          {targetCode && (
+            <div
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-xs font-semibold border ${
+                isMatched
+                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                  : "bg-amber-500/15 text-amber-300 border-amber-500/30"
+              }`}
+            >
+              {isMatched ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Target className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>{isMatched ? `Struktur Sesuai (${matchPercentage}%)` : `Kesesuaian ${matchPercentage}%`}</span>
+            </div>
+          )}
+
+          {targetCode && (
             <button
               type="button"
-              onClick={() => scrollToLine(allDiagnostics[0].line)}
-              title={allDiagnostics[0].message}
-              className="px-2 py-1 rounded-md bg-rose-500/15 border border-rose-500/30 text-rose-400 font-bold text-[11px] flex items-center gap-1.5 hover:bg-rose-500/25 transition-colors cursor-pointer"
+              onClick={() => setShowTargetCode((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                showTargetCode
+                  ? "bg-white/15 text-white border-white/25"
+                  : "bg-white/5 text-slate-300 border-white/10 hover:bg-white/10"
+              }`}
+              title="Lihat Patokan Kode Target"
             >
-              <AlertCircle className="w-3.5 h-3.5" />
-              <span>{allDiagnostics.length} Error</span>
+              {showTargetCode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              Patokan
             </button>
           )}
 
-          {codeNeedsInput && (
-            <span
-              title="Program ini membaca input pengguna dengan cin atau input"
-              className="hidden lg:inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md"
-            >
-              <Terminal className="w-3 h-3 text-emerald-400" />
-              <span>Input (cin) Aktif</span>
-            </span>
-          )}
-
-          {savedTooltip && (
-            <span className="text-[11px] font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-md animate-in fade-in duration-100">
-              Tersimpan
-            </span>
-          )}
-
-          <span className="hidden md:inline text-xs text-stone-400 font-medium pl-2 truncate">
-            {title}
-          </span>
-        </div>
-
-        {/* tombol aksi editor */}
-        <div className="flex items-center gap-2 shrink-0">
-          {/* tombol layar penuh halaman */}
-          <button
-            type="button"
-            onClick={() => setIsFullscreen(!isFullscreen)}
-            title={isFullscreen ? "Kembalikan ke ukuran normal (Esc)" : "Layar penuh halaman"}
-            className="p-1.5 px-2.5 rounded-xl border border-[#3c3c3c] bg-[#2d2d2d] hover:bg-[#383838] text-stone-300 hover:text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            {isFullscreen ? (
-              <>
-                <Minimize2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden sm:inline">Perkecil</span>
-              </>
-            ) : (
-              <>
-                <Maximize2 className="w-3.5 h-3.5 text-stone-400" />
-                <span className="hidden sm:inline">Layar Penuh</span>
-              </>
-            )}
-          </button>
-
-          {/* tombol panduan pintasan vscode */}
           <button
             type="button"
             onClick={() => setShowShortcutsModal(true)}
-            title="Lihat pintasan keyboard lengkap (Shortcuts)"
-            className="p-1.5 px-2.5 rounded-xl border border-[#3c3c3c] bg-[#2d2d2d] hover:bg-[#383838] text-stone-300 hover:text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="p-1.5 rounded-xl bg-white/5 text-slate-300 border border-white/10 hover:bg-white/10 transition-colors"
+            title="Pintasan Keyboard"
           >
-            <Keyboard className="w-3.5 h-3.5 text-stone-400" />
-            <span className="hidden sm:inline">Pintasan</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleResetCode}
-            title="Kembalikan kode ke kerangka awal"
-            className="p-1.5 px-2.5 rounded-xl border border-[#3c3c3c] bg-[#2d2d2d] hover:bg-[#383838] text-stone-300 hover:text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Reset</span>
+            <Keyboard className="w-3.5 h-3.5" />
           </button>
 
           <button
             type="button"
             onClick={handleCopyCode}
-            title="Salin kode ke papan klip"
-            className="p-1.5 px-2.5 rounded-xl border border-[#3c3c3c] bg-[#2d2d2d] hover:bg-[#383838] text-stone-300 hover:text-white text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="p-1.5 rounded-xl bg-white/5 text-slate-300 border border-white/10 hover:bg-white/10 transition-colors"
+            title={canonicalLang === "web" ? `Salin ${WEB_FILE_TABS.find((t) => t.key === activeWebTab)?.fileName}` : "Salin Kode"}
           >
-            {copied ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden sm:inline">{copied ? "Tersalin" : "Salin"}</span>
+            {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
 
-          <Button
-            size="sm"
+          <button
+            type="button"
+            onClick={handleResetCode}
+            className="p-1.5 rounded-xl bg-white/5 text-slate-300 border border-white/10 hover:bg-rose-500/20 hover:text-rose-300 transition-colors"
+            title="Reset Kode ke Awal"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((prev) => !prev)}
+            className="p-1.5 rounded-xl bg-white/5 text-slate-300 border border-white/10 hover:bg-white/10 transition-colors"
+            title={isFullscreen ? "Keluar Layar Penuh" : "Mode Layar Penuh"}
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+
+          <button
             type="button"
             disabled={isRunning}
-            onClick={() => handleRunCode()}
-            className="bg-[#0F3E2E] hover:bg-[#16533e] text-white text-xs font-bold px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+            onClick={handleRunCode}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-xs transition-colors disabled:opacity-60"
+            title="Jalankan Kode (Ctrl+Enter)"
           >
             {isRunning ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <Play className="w-3.5 h-3.5 fill-current text-emerald-400" />
+              <Play className="w-3.5 h-3.5 fill-current" />
             )}
-            <span>{isRunning ? "Menjalankan..." : "Jalankan Kode"}</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* target struktur kode acuan untuk latihan penulisan ulang */}
-      {targetCode && (
-        <div className="border-b border-[#333333] bg-[#222222]">
-          <div className="flex items-center justify-between px-3.5 py-2 bg-[#262626] border-b border-[#333333]">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Code2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="text-xs font-semibold text-stone-200 truncate">
-                Target Struktur Kode (Tuliskan Ulang pada Editor)
-              </span>
-              {isMatched ? (
-                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold flex items-center gap-1 shrink-0">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                  <span>Struktur Sesuai</span>
-                </span>
-              ) : (
-                <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[11px] font-bold flex items-center gap-1 shrink-0">
-                  <span>Kesesuaian {matchPercentage}%</span>
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowTargetCode((prev) => !prev)}
-              className="text-xs text-stone-400 hover:text-stone-200 flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-[#383838] transition-colors cursor-pointer"
-            >
-              <span>{showTargetCode ? "Sembunyikan Acuan" : "Tampilkan Acuan"}</span>
-              {showTargetCode ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            </button>
-          </div>
-
-          {showTargetCode && (
-            <div className="p-3.5 bg-[#181818] space-y-2">
-              <p className="text-[11px] text-stone-400 leading-relaxed font-sans">
-                Tuliskan ulang kode di bawah ini pada editor. Anda dapat menyesuaikan nilai dinamis seperti nama peserta atau variabel dengan data Anda sendiri.
-              </p>
-              <div className="relative rounded-xl bg-[#121212] border border-[#2d2d2d] p-3 overflow-x-auto max-h-48 overflow-y-auto font-mono text-xs text-[#d4d4d4] leading-relaxed">
-                <pre
-                  dangerouslySetInnerHTML={{
-                    __html: highlightCode(targetCode.trim(), language),
-                  }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* area pengetikan kode dengan penomoran baris dan penyorot sintaks bertema vscode dark+ */}
-      <div
-        className={`relative flex items-stretch bg-[#1e1e1e] ${
-          isFullscreen ? "flex-1 min-h-[300px] overflow-hidden" : "min-h-[320px] max-h-[520px]"
-        }`}
-      >
-        {/* gaya css untuk garis bawah bergelombang merah tanda error vscode */}
-        <style>{`
-          .vscode-squiggly-error {
-            text-decoration-line: underline !important;
-            text-decoration-style: wavy !important;
-            text-decoration-color: #f14c4c !important;
-            text-decoration-thickness: 1.5px !important;
-            text-underline-offset: 3px !important;
-            background-color: rgba(241, 76, 76, 0.16) !important;
-            border-radius: 2px !important;
-          }
-        `}</style>
-
-        {/* kolom nomor baris gutter vscode */}
-        <div
-          ref={lineNumbersRef}
-          aria-hidden="true"
-          className="select-none py-4 px-2 text-right font-mono text-xs text-[#858585] bg-[#1e1e1e] border-r border-[#2d2d2d] overflow-hidden shrink-0"
-          style={{
-            width: `${Math.max(44, String(lineCount).length * 10 + 24)}px`,
-            lineHeight: "22px",
-          }}
-        >
-          {Array.from({ length: lineCount }, (_, i) => {
-            const lineNum = i + 1;
-            const diag = allDiagnostics.find((d) => d.line === lineNum);
-            return (
-              <div
-                key={lineNum}
-                onClick={() => diag && scrollToLine(lineNum)}
-                title={diag ? `Baris ${lineNum}: ${diag.message}` : undefined}
-                className={`relative flex items-center justify-end pr-1.5 transition-colors ${
-                  diag
-                    ? "text-[#f14c4c] font-bold bg-[#f14c4c]/15 cursor-pointer"
-                    : "hover:text-stone-400"
-                }`}
-                style={{ height: "22px", lineHeight: "22px" }}
-              >
-                {diag && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#f14c4c] mr-1 shrink-0 animate-pulse" />
-                )}
-                <span>{lineNum}</span>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* kontainer tumpukan ganda kode tersorot di bawah dan textarea transparan di atas */}
-        <div className="relative flex-1 overflow-hidden bg-[#1e1e1e]">
-          {/* lapisan kode berwarna sintaks vscode di bawah */}
-          <pre
-            ref={preRef}
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 m-0 p-4 font-mono text-xs sm:text-sm overflow-hidden whitespace-pre selection:bg-transparent"
-            style={{
-              fontFamily: 'Consolas, "Courier New", Courier, monospace',
-              fontSize: "13px",
-              lineHeight: "22px",
-              tabSize: 4,
-            }}
-            dangerouslySetInnerHTML={{
-              __html: highlightedHtml + (code.endsWith("\n") ? " " : ""),
-            }}
-          />
-
-          {/* lapisan textarea transparan tempat pengguna mengetik kode secara langsung */}
-          <textarea
-            ref={textareaRef}
-            value={code}
-            onChange={(e) => {
-              const val = e.target.value;
-              setCode(val);
-              setCompilerDiagnostics([]);
-              recordHistory(val, e.target.selectionStart, e.target.selectionEnd);
-              onChange?.(val);
-            }}
-            onScroll={handleScroll}
-            onKeyDown={handleKeyDown}
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            autoCorrect="off"
-            className="absolute inset-0 m-0 w-full h-full p-4 bg-transparent font-mono text-xs sm:text-sm text-transparent caret-[#58a6ff] placeholder-stone-600 focus:outline-none resize-none overflow-auto whitespace-pre selection:bg-blue-600/35"
-            style={{
-              fontFamily: 'Consolas, "Courier New", Courier, monospace',
-              fontSize: "13px",
-              lineHeight: "22px",
-              tabSize: 4,
-            }}
-            placeholder="// ketikkan struktur kode program anda di sini..."
-          />
-
-          {/* widget pencarian dan penggantian teks mengambang ctrl f atau ctrl h */}
-          {showFind && (
-            <div className="absolute top-3 right-4 z-30 flex flex-col gap-1.5 p-2 rounded-xl bg-[#252526] border border-[#3c3c3c] shadow-2xl text-xs text-stone-200 animate-in fade-in zoom-in-95 duration-100 max-w-sm">
-              <div className="flex items-center gap-1.5">
-                <Search className="w-3.5 h-3.5 text-stone-400 ml-1 shrink-0" />
-                <input
-                  ref={findInputRef}
-                  type="text"
-                  value={findQuery}
-                  onChange={(e) => setFindQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      if (e.shiftKey) {
-                        handlePrevFindMatch();
-                      } else {
-                        handleNextFindMatch();
-                      }
-                    } else if (e.key === "Escape") {
-                      e.preventDefault();
-                      handleCloseFind();
-                    }
-                  }}
-                  placeholder="Cari teks..."
-                  className="bg-[#1e1e1e] border border-[#3c3c3c] rounded-lg px-2 py-1 text-xs text-stone-200 placeholder-stone-500 focus:outline-none focus:border-stone-400 w-36 sm:w-44 font-sans"
-                />
-                <span className="text-[11px] text-stone-400 px-1 shrink-0 font-medium">
-                  {findQuery
-                    ? `${findMatches.length > 0 ? currentMatchIndex + 1 : 0}/${findMatches.length}`
-                    : "0/0"}
-                </span>
-                <button
-                  type="button"
-                  onClick={handlePrevFindMatch}
-                  disabled={findMatches.length === 0}
-                  title="Kecocokan sebelumnya (Shift+Enter)"
-                  className="p-1 rounded-lg hover:bg-[#333333] text-stone-300 disabled:opacity-40 transition-colors cursor-pointer"
-                >
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleNextFindMatch}
-                  disabled={findMatches.length === 0}
-                  title="Kecocokan berikutnya (Enter)"
-                  className="p-1 rounded-lg hover:bg-[#333333] text-stone-300 disabled:opacity-40 transition-colors cursor-pointer"
-                >
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowReplace(!showReplace)}
-                  title="Alihkan bilah penggantian (Ctrl+H)"
-                  className={`p-1 rounded-lg transition-colors cursor-pointer ${
-                    showReplace ? "bg-[#0F3E2E] text-emerald-300" : "hover:bg-[#333333] text-stone-400"
-                  }`}
-                >
-                  <Replace className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCloseFind}
-                  title="Tutup pencarian (Esc)"
-                  className="p-1 rounded-lg hover:bg-[#333333] text-stone-400 hover:text-white transition-colors cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {/* bilah penggantian teks replace */}
-              {showReplace && (
-                <div className="flex items-center gap-1.5 pt-1 border-t border-[#333333]">
-                  <span className="w-3.5 text-center text-stone-400 text-[10px]">↳</span>
-                  <input
-                    ref={replaceInputRef}
-                    type="text"
-                    value={replaceQuery}
-                    onChange={(e) => setReplaceQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleReplaceOne();
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        handleCloseFind();
-                      }
-                    }}
-                    placeholder="Ganti dengan..."
-                    className="bg-[#1e1e1e] border border-[#3c3c3c] rounded-lg px-2 py-1 text-xs text-stone-200 placeholder-stone-500 focus:outline-none focus:border-stone-400 w-36 sm:w-44 font-sans"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleReplaceOne}
-                    disabled={findMatches.length === 0}
-                    title="Ganti satu kecocokan saat ini"
-                    className="px-2 py-1 rounded-lg bg-[#333333] hover:bg-[#3d3d3d] text-[11px] text-stone-200 font-medium disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    Ganti
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleReplaceAll}
-                    disabled={findMatches.length === 0}
-                    title="Ganti seluruh kecocokan dalam berkas"
-                    className="px-2 py-1 rounded-lg bg-[#333333] hover:bg-[#3d3d3d] text-[11px] text-stone-200 font-medium disabled:opacity-40 transition-colors cursor-pointer"
-                  >
-                    Semua
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* bilah status masalah diagnostik ala vscode */}
-      {allDiagnostics.length > 0 ? (
-        <div className="px-4 py-2 bg-[#251518] border-t border-[#4d1d24] text-xs text-rose-300 flex items-center justify-between gap-3 animate-in fade-in duration-150">
-          <div className="flex items-center gap-2 min-w-0 overflow-hidden">
-            <XCircle className="w-4 h-4 text-[#f14c4c] shrink-0" />
-            <span className="font-bold text-rose-400 shrink-0">
-              Baris {allDiagnostics[0].line}:
-            </span>
-            <span
-              className="truncate text-rose-200"
-              title={allDiagnostics[0].message}
-            >
-              {allDiagnostics[0].message}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => scrollToLine(allDiagnostics[0].line)}
-            className="text-[11px] font-semibold text-rose-300 hover:text-white underline shrink-0 cursor-pointer"
-          >
-            Lompat ke Baris {allDiagnostics[0].line}
+            <span>{canonicalLang === "web" ? "Jalankan Pratinjau" : "Jalankan"}</span>
           </button>
         </div>
-      ) : (
-        <div className="px-4 py-1.5 bg-[#1a1a1a] border-t border-[#2d2d2d] text-[11px] text-stone-500 flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-stone-400">
-            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-            <span>Tidak ada masalah sintaks terdeteksi</span>
-          </span>
-          <span className="hidden sm:inline text-stone-500 font-medium">
-            UTF-8 • {language.toUpperCase()} • VS Code Dark+
+      </div>
+
+      {/* bilah tab 3 file khusus pemrograman web html css js */}
+      {canonicalLang === "web" && (
+        <div className="flex items-center justify-between gap-2 px-3 pt-2 bg-[#161618] border-b border-white/10">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {WEB_FILE_TABS.map((tab) => {
+              const isActive = activeWebTab === tab.key;
+              const hasContent = Boolean(webBundle[tab.key].trim());
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setActiveWebTab(tab.key)}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-t-xl border-t border-x transition-colors shrink-0 ${
+                    isActive
+                      ? "bg-[#141414] text-white border-white/15 -mb-px"
+                      : "bg-transparent text-slate-400 border-transparent hover:text-slate-200 hover:bg-white/5"
+                  }`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${webTabDotColor(tab.key)}`} />
+                  <span>{tab.fileName}</span>
+                  {hasContent && (
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80" title="File berisi kode" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-400 pb-1.5 pr-1">
+            <FileCode2 className="w-3.5 h-3.5 text-emerald-400" />
+            Ketiga file digabungkan otomatis ke output web di bawah
           </span>
         </div>
       )}
 
-
-      {/* output konsol / terminal di bagian bawah */}
-      <div className="border-t border-[#2d2d2d] bg-[#181818] flex flex-col">
-        {/* bar status terminal */}
-        <div className="px-4 py-2.5 bg-[#1f1f1f] border-b border-[#2d2d2d] flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Terminal className="w-3.5 h-3.5 text-stone-400" />
-            <span className="text-xs font-bold text-stone-300">
-              TERMINAL
+      {/* bilah penyisipan slot kustom khusus mode admin */}
+      {enableSlotHelper && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[#171b22] border-b border-white/10 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 text-slate-300 font-semibold mr-1">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-400" />
+              Bagian Kustom Peserta
             </span>
-            {status === "running" && (
-              <Badge
-                variant="neutral"
-                className="text-[10px] bg-amber-500/10 text-amber-400 border-amber-500/20"
-              >
-                {isAwaitingInput ? "Menunggu Masukan..." : "Mengeksekusi..."}
-              </Badge>
-            )}
-            {status === "success" && (
-              <Badge
-                variant="neutral"
-                className="text-[10px] bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
-              >
-                Selesai {duration ? `(${duration}s)` : ""}
-              </Badge>
-            )}
-            {status === "error" && (
-              <Badge
-                variant="neutral"
-                className="text-[10px] bg-rose-500/10 text-rose-400 border-rose-500/20 flex items-center gap-1"
-              >
-                <AlertTriangle className="w-3 h-3" />
-                <span>Error</span>
-              </Badge>
-            )}
-          </div>
-
-          {terminalEntries.length > 0 && (
             <button
               type="button"
-              onClick={handleClearTerminal}
-              title="Bersihkan output terminal"
-              className="text-stone-400 hover:text-stone-200 text-xs flex items-center gap-1 transition-colors cursor-pointer"
+              onClick={() => handleInsertCustomSlot("teks")}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold transition-colors"
+              title="Tandai teks atau blok kata yang bebas diisi peserta"
             >
-              <Trash2 className="w-3 h-3" />
-              <span className="hidden sm:inline">Bersihkan</span>
+              <Plus className="w-3 h-3" />
+              Slot Teks
             </button>
+            <button
+              type="button"
+              onClick={() => handleInsertCustomSlot("angka")}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 font-semibold transition-colors"
+              title="Tandai bagian angka yang wajib diisi angka oleh peserta"
+            >
+              <Plus className="w-3 h-3" />
+              Slot Angka
+            </button>
+            <button
+              type="button"
+              onClick={() => handleInsertCustomSlot("bebas")}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 font-semibold transition-colors"
+              title="Tandai nilai bebas seperti warna CSS, tautan, atau atribut"
+            >
+              <Plus className="w-3 h-3" />
+              Slot Bebas
+            </button>
+          </div>
+
+          <span className="text-[11px] text-slate-400">
+            {detectedAdminSlots.length > 0
+              ? `${detectedAdminSlots.length} bagian kustom terpasang (${detectedAdminSlots
+                  .slice(0, 3)
+                  .map((s) => `${s.label} [${s.type}]`)
+                  .join(", ")}${detectedAdminSlots.length > 3 ? ", ..." : ""})`
+              : "Blok contoh nilai di editor lalu klik tombol slot agar dapat dikustom peserta."}
+          </span>
+        </div>
+      )}
+
+      {/* panel tips opsional dan panel patokan kode target */}
+      {tips && (
+        <div className="flex items-start gap-2.5 px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-200">
+          <Lightbulb className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <p className="leading-relaxed">{tips}</p>
+        </div>
+      )}
+
+      {showTargetCode && targetCode && (
+        <div className="border-b border-white/10 bg-[#101214] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-emerald-400">
+              Referensi Struktur Kode Target
+            </span>
+            <div className="flex items-center gap-2">
+              {canonicalLang === "web" && (
+                <div className="flex items-center gap-1">
+                  {WEB_FILE_TABS.map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setTargetWebTab(tab.key)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                        targetWebTab === tab.key
+                          ? "bg-emerald-600/25 text-emerald-300 border border-emerald-500/30"
+                          : "bg-white/5 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {tab.fileName}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowTargetCode(false)}
+                className="text-xs text-slate-400 hover:text-white"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+          <pre className="w-full overflow-x-auto rounded-xl bg-[#0b0d0f] border border-white/10 p-3 text-xs font-mono leading-relaxed text-slate-200">
+            <code dangerouslySetInnerHTML={{ __html: highlightedTargetHtml }} />
+          </pre>
+          {targetHasSlots && (
+            <p className="text-[11px] text-slate-400">
+              Bagian bertanda [Teks], [Angka], atau [Bebas] pada patokan wajib diganti dengan data Anda sendiri sesuai jenis formatnya.
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* area utama codemirror 6 */}
+      <div className={`w-full relative bg-[#141414] ${isFullscreen ? "flex-1 min-h-0 overflow-auto" : ""}`}>
+        <CodeMirror
+          ref={cmRef}
+          value={activeEditorValue}
+          height={isFullscreen ? "100%" : "300px"}
+          theme={vscodeDark}
+          extensions={editorExtensions}
+          onChange={handleCodeChange}
+          placeholder={
+            canonicalLang === "web"
+              ? activeWebTab === "html"
+                ? "<!-- Tulis struktur HTML di index.html -->"
+                : activeWebTab === "css"
+                ? "/* Tulis gaya CSS di style.css */"
+                : "// Tulis logika JavaScript di script.js"
+              : undefined
+          }
+          basicSetup={{
+            lineNumbers: true,
+            highlightActiveLineGutter: true,
+            highlightActiveLine: true,
+            foldGutter: true,
+            bracketMatching: true,
+            closeBrackets: true,
+            autocompletion: true,
+            history: true,
+            indentOnInput: true,
+            highlightSelectionMatches: true,
+            searchKeymap: true,
+            tabSize: canonicalLang === "web" || canonicalLang === "javascript" ? 2 : 4,
+          }}
+        />
+      </div>
+
+      {/* bilah ringkasan diagnostik dan jumlah baris */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 bg-[#18181b] border-t border-b border-white/10 text-xs">
+        <div className="flex items-center gap-2">
+          {allDiagnostics.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowDiagnosticsList((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 font-medium ${
+                errorCount > 0 ? "text-rose-400" : "text-amber-300"
+              }`}
+            >
+              {errorCount > 0 ? (
+                <XCircle className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>
+                {errorCount > 0 ? `${errorCount} indikasi error` : `${warningCount} peringatan`} (klik untuk daftar)
+              </span>
+            </button>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              Sintaks bersih
+            </span>
           )}
         </div>
 
-        {/* area tampilan output terminal */}
-        <div
-          onClick={() => {
-            if (isAwaitingInput) {
-              terminalInputRef.current?.focus();
-            }
-          }}
-          className="p-4 bg-[#141414] min-h-[140px] max-h-[300px] overflow-y-auto font-mono text-xs leading-relaxed selection:bg-emerald-500/30 flex flex-col justify-start gap-1 cursor-text"
-        >
-          {terminalEntries.length === 0 ? (
-            <div className="text-stone-500 flex flex-col items-start gap-1 py-1">
-              <span className="text-stone-400 font-semibold flex items-center gap-2">
-                <span className="text-emerald-500 font-bold">$</span>
-                <span>Konsol terminal siap.</span>
-              </span>
-              <span className="text-stone-500 text-[11px]">
-                {codeNeedsInput ? (
-                  <>
-                    Program ini membutuhkan masukan pengguna (<code className="text-emerald-400">cin</code>). Klik{" "}
-                    <strong className="text-stone-300 font-semibold">"Jalankan Kode"</strong> untuk memulai eksekusi. Terminal akan langsung meminta masukan saat program berjalan.
-                  </>
-                ) : (
-                  <>
-                    Klik <strong className="text-stone-300 font-semibold">"Jalankan Kode"</strong> atau tekan <kbd className="px-1.5 py-0.5 rounded bg-stone-800 text-stone-300 border border-stone-700 text-[10px]">Ctrl+Enter</kbd> untuk mengeksekusi program.
-                  </>
-                )}
-              </span>
-            </div>
-          ) : (
-            <>
-              {terminalEntries.map((entry) => (
-                <pre
-                  key={entry.id}
-                  className={`whitespace-pre-wrap font-mono m-0 p-0 ${
-                    entry.type === "cmd"
-                      ? "text-emerald-400 font-bold"
-                      : entry.type === "err"
-                      ? "text-rose-400"
-                      : entry.type === "sys"
-                      ? "text-stone-500 text-[11px]"
-                      : "text-stone-200"
-                  }`}
-                >
-                  {entry.text}
-                </pre>
-              ))}
-
-              {/* kursor masukan interaktif hanya muncul saat program sedang berjalan dan meminta input cin */}
-              {isAwaitingInput && (
-                <div className="flex items-center gap-1.5 mt-0.5 select-none">
-                  <span className="text-emerald-400 font-bold shrink-0 animate-pulse">&gt;</span>
-                  <input
-                    ref={terminalInputRef}
-                    type="text"
-                    autoFocus
-                    value={terminalInput}
-                    onChange={(e) => setTerminalInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleTerminalSubmit(terminalInput);
-                      }
-                    }}
-                    placeholder="ketik masukan di sini lalu tekan Enter..."
-                    className="flex-1 bg-transparent border-none text-emerald-300 font-mono text-xs sm:text-[13px] focus:outline-none placeholder-stone-600 caret-emerald-400 p-0 m-0"
-                  />
-                </div>
-              )}
-            </>
-          )}
+        <div className="flex items-center gap-3 text-slate-400 font-medium">
+          {executionStatusText && <span className="text-sky-300">{executionStatusText}</span>}
+          <span>
+            {lineCount} baris · {activeEditorValue.length} karakter
+          </span>
         </div>
       </div>
 
-      {/* catatan bantuan atau tips jika tersedia */}
-      {tips && (
-        <div className="px-4 py-2.5 bg-[#252526] border-t border-[#2d2d2d] text-[11px] text-stone-400 flex items-center gap-2">
-          <span className="font-bold text-stone-300 shrink-0">Tips:</span>
-          <span className="truncate">{tips}</span>
+      {targetCode && !isMatched && slotIssues.length > 0 && code.trim().length > 0 && (
+        <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-200 space-y-1">
+          {slotIssues.slice(0, 2).map((issue, idx) => (
+            <div key={idx} className="flex items-start gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <span>{issue}</span>
+            </div>
+          ))}
         </div>
       )}
 
-      {/* modal panduan pintasan keyboard vscode */}
-      {showShortcutsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-2xl bg-[#1e1e1e] border border-[#333333] shadow-2xl p-6 text-stone-200 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#333333] pb-3">
-              <div className="flex items-center gap-2">
-                <Keyboard className="w-5 h-5 text-emerald-400" />
-                <h3 className="font-bold text-sm sm:text-base text-white">
-                  Pintasan Keyboard VS Code
-                </h3>
-              </div>
+      {showDiagnosticsList && allDiagnostics.length > 0 && (
+        <div className="max-h-36 overflow-y-auto bg-[#121214] border-b border-white/10 divide-y divide-white/5">
+          {allDiagnostics.map((diag, index) => (
+            <button
+              key={`${diag.line}-${index}`}
+              type="button"
+              onClick={() => jumpToLine(diag.line)}
+              className="w-full text-left px-4 py-2 flex items-center gap-2.5 text-xs hover:bg-white/5 transition-colors"
+            >
+              <span
+                className={`px-2 py-0.5 rounded-lg font-semibold shrink-0 ${
+                  diag.severity === "error"
+                    ? "bg-rose-500/20 text-rose-300"
+                    : "bg-amber-500/20 text-amber-300"
+                }`}
+              >
+                Baris {diag.line}
+              </span>
+              <span className="text-slate-200">{diag.message}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* panel keluaran terminal dan pratinjau web */}
+      <div className="w-full flex flex-col bg-[#0d0d0f]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-[#161618] border-b border-white/10">
+          <div className="flex items-center gap-1.5">
+            {canonicalLang === "web" && (
               <button
                 type="button"
-                onClick={() => setShowShortcutsModal(false)}
-                className="p-1 rounded-lg hover:bg-stone-800 text-stone-400 hover:text-white transition-colors cursor-pointer"
+                onClick={() => setActiveBottomTab("preview")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-semibold transition-colors ${
+                  activeBottomTab === "preview"
+                    ? "bg-emerald-600/25 text-emerald-300 border border-emerald-500/30"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
               >
-                <X className="w-4 h-4" />
+                <Globe className="w-3.5 h-3.5" />
+                Output Tampilan Web
               </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveBottomTab("output")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-xs font-semibold transition-colors ${
+                activeBottomTab === "output"
+                  ? "bg-white/10 text-white border border-white/15"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <TerminalIcon className="w-3.5 h-3.5" />
+              <span>{canonicalLang === "web" ? "Konsol Browser" : "Terminal Keluaran"}</span>
+              {canonicalLang === "web" && consoleLogCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 text-[10px] font-bold">
+                  {consoleLogCount}
+                </span>
+              )}
+            </button>
+          </div>
 
-            <div className="max-h-[60vh] overflow-y-auto pr-1 space-y-2 text-xs">
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Komentar / batal komentar baris</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + /
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Komentar blok (multi-baris)</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Shift + Alt + A
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Cari teks dalam kode</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + F
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Cari & ganti teks (Replace)</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + H
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Pilih kata / kecocokan berikutnya</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + D
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Duplikasi baris ke bawah</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Shift + Alt + ↓
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Duplikasi baris ke atas</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Shift + Alt + ↑
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Pindahkan baris ke bawah / atas</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Alt + ↓ / ↑
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Pilih seluruh baris saat ini</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + L
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Sisipkan baris baru di atas</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + Shift + Enter
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Sisipkan baris baru di bawah</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Shift + Enter
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Salin / potong baris penuh</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + C / Ctrl + X
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Hapus baris saat ini</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + Shift + K
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Tambah / kurangi indentasi</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Tab / Shift + Tab
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Indent / outdent baris</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + ] / [
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Urungkan / ulangi (Undo / Redo)</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + Z / Ctrl + Y
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Simpan perubahan kode</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Ctrl + S
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Pasangan tanda kurung & kutip otomatis</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  &#123;&#125; () [] &quot;&quot; &apos;&apos;
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-stone-300">Layar penuh halaman / normal</span>
-                <kbd className="px-2 py-1 rounded bg-[#333333] border border-[#444444] text-stone-200 font-semibold">
-                  Tombol Layar Penuh / Esc
-                </kbd>
-              </div>
-              <div className="flex items-center justify-between p-2 rounded-xl bg-[#252526]">
-                <span className="text-emerald-400 font-semibold">Jalankan program langsung</span>
-                <kbd className="px-2 py-1 rounded bg-[#0F3E2E] border border-emerald-600/40 text-emerald-200 font-bold">
-                  Ctrl + Enter / F5
-                </kbd>
-              </div>
-            </div>
-
-            <div className="pt-2 text-right">
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={() => setShowShortcutsModal(false)}
-                className="bg-[#0F3E2E] hover:bg-[#16533e] text-white text-xs rounded-xl"
+          <div className="flex items-center gap-2">
+            {canonicalLang === "web" && activeBottomTab === "preview" && (
+              <button
+                type="button"
+                onClick={handleRunCode}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-300 hover:text-white"
+                title="Muat Ulang Pratinjau Web"
               >
-                Tutup Panduan
-              </Button>
-            </div>
+                <RefreshCw className="w-3 h-3" />
+                Muat Ulang
+              </button>
+            )}
+            {terminalEntries.length > 0 && activeBottomTab === "output" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTerminalEntries([]);
+                  setIsWaitingInput(false);
+                }}
+                className="text-xs font-medium text-slate-400 hover:text-slate-200"
+              >
+                Bersihkan
+              </button>
+            )}
           </div>
         </div>
-      )}
+
+        {activeBottomTab === "preview" && canonicalLang === "web" ? (
+          <div className="w-full h-80 bg-white">
+            {webPreviewDoc ? (
+              <iframe
+                key={previewRenderKey}
+                title="Output Tampilan Web (HTML, CSS, JS)"
+                srcDoc={webPreviewDoc}
+                sandbox="allow-scripts"
+                className="w-full h-full border-0 bg-white"
+              />
+            ) : (
+              <div className="w-full h-full flex flex-col items-center justify-center bg-[#0d0d0f] text-slate-400 text-xs gap-2 p-6 text-center">
+                <Globe className="w-6 h-6 text-slate-500" />
+                <p>
+                  Tulis kode pada tab index.html, style.css, atau script.js, lalu klik Jalankan Pratinjau atau tekan Ctrl+Enter.
+                </p>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            ref={terminalScrollRef}
+            className="w-full min-h-[140px] max-h-60 overflow-y-auto p-4 font-mono text-xs leading-relaxed space-y-1.5"
+          >
+            {terminalEntries.length === 0 ? (
+              <div className="text-slate-500 select-none">
+                {canonicalLang === "web"
+                  ? "Keluaran console.log(), console.warn(), dan galat script.js akan muncul di sini..."
+                  : "Klik Jalankan atau tekan Ctrl+Enter untuk mengeksekusi program..."}
+              </div>
+            ) : (
+              terminalEntries.map((entry, idx) => {
+                if (entry.type === "cmd") {
+                  return (
+                    <div key={idx} className="text-emerald-400 font-semibold">
+                      {entry.text}
+                    </div>
+                  );
+                }
+                if (entry.type === "prompt") {
+                  return (
+                    <div key={idx} className="text-sky-300">
+                      {entry.text}
+                    </div>
+                  );
+                }
+                if (entry.type === "input") {
+                  return (
+                    <div key={idx} className="text-amber-300 pl-2">
+                      &gt; {entry.text}
+                    </div>
+                  );
+                }
+                if (entry.type === "error") {
+                  return (
+                    <pre
+                      key={idx}
+                      className="whitespace-pre-wrap text-rose-400 bg-rose-500/10 p-2.5 rounded-xl border border-rose-500/20"
+                    >
+                      {entry.text}
+                    </pre>
+                  );
+                }
+                if (entry.type === "info") {
+                  return (
+                    <div key={idx} className="text-slate-400 italic text-[11px]">
+                      {entry.text}
+                    </div>
+                  );
+                }
+                return (
+                  <pre key={idx} className="whitespace-pre-wrap text-slate-100">
+                    {entry.text}
+                  </pre>
+                );
+              })
+            )}
+
+            {isWaitingInput && (
+              <form onSubmit={handleInteractiveInputSubmit} className="flex items-center gap-2 pt-1">
+                <span className="text-emerald-400 font-semibold">&gt;</span>
+                <input
+                  ref={terminalInputRef}
+                  type="text"
+                  value={currentInputValue}
+                  onChange={(e) => setCurrentInputValue(e.target.value)}
+                  placeholder="Ketik masukan lalu tekan Enter..."
+                  className="flex-1 bg-white/5 border border-emerald-500/40 rounded-lg px-2.5 py-1 text-slate-100 outline-none focus:border-emerald-400 font-mono text-xs"
+                />
+                <button
+                  type="submit"
+                  className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-500"
+                  title="Kirim Input"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 
-  // jika mode layar penuh aktif render langsung di root body agar tidak tertutup navbar
-  if (isFullscreen && mounted && typeof document !== "undefined") {
-    return createPortal(editorContent, document.body);
-  }
+  return (
+    <>
+      {isFullscreen && isMounted ? createPortal(editorShell, document.body) : editorShell}
 
-  return editorContent;
+      {/* modal pintasan keyboard editor kode */}
+      {isMounted &&
+        showShortcutsModal &&
+        createPortal(
+          <div className="fixed inset-0 z-120 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+            <div className="w-full max-w-md bg-card border border-border rounded-2xl shadow-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-foreground">Pintasan Keyboard Editor</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowShortcutsModal(false)}
+                  className="p-1.5 rounded-xl text-muted-foreground hover:bg-muted"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5 text-xs">
+                {[
+                  { keyLabel: "Ctrl + Enter", desc: "Jalankan kode atau muat ulang pratinjau web" },
+                  { keyLabel: "Ctrl + F", desc: "Cari atau ganti teks di dalam editor" },
+                  { keyLabel: "Ctrl + Z / Ctrl + Y", desc: "Batalkan atau ulangi suntingan" },
+                  { keyLabel: "Ctrl + /", desc: "Komentari atau buka komentar baris" },
+                  { keyLabel: "Tab / Shift + Tab", desc: "Geser indentasi kode ke kanan atau kiri" },
+                  { keyLabel: "Esc", desc: "Keluar dari mode layar penuh" },
+                ].map((item) => (
+                  <div
+                    key={item.keyLabel}
+                    className="flex items-center justify-between py-2 px-3 rounded-xl bg-muted/40 border border-border"
+                  >
+                    <span className="text-muted-foreground">{item.desc}</span>
+                    <span className="px-2.5 py-1 rounded-lg bg-background border border-border font-semibold text-foreground shrink-0 ml-3">
+                      {item.keyLabel}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowShortcutsModal(false)}
+                  className="px-4 py-2 text-xs font-semibold rounded-xl bg-primary text-primary-foreground hover:bg-primary/90"
+                >
+                  Mengerti
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </>
+  );
 }

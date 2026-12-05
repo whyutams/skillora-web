@@ -11,6 +11,7 @@ export interface CourseParsedMeta {
   category: string | null;
   targetLearning: string[] | string | null;
   syllabus: unknown[] | string | null;
+  defaultLanguage?: string | null;
 }
 
 export interface CourseEncodeParams {
@@ -26,6 +27,7 @@ export interface CourseEncodeParams {
   category?: string | null;
   targetLearning?: string[] | string | null;
   syllabus?: unknown[] | string | null;
+  defaultLanguage?: string | null;
 }
 
 // ekstrak blok json meta secara aman meskipun isi materi mengandung karakter -->
@@ -78,6 +80,7 @@ export function parseCourseDescription(rawDesc: string | null | undefined): Cour
       category: null,
       targetLearning: null,
       syllabus: null,
+      defaultLanguage: null,
     };
   }
 
@@ -98,6 +101,7 @@ export function parseCourseDescription(rawDesc: string | null | undefined): Cour
       category: (parsedMeta.category as string) || null,
       targetLearning: (parsedMeta.target_learning as string[] | string) || null,
       syllabus: (parsedMeta.syllabus as unknown[] | string) || null,
+      defaultLanguage: (parsedMeta.default_language as string) || null,
     };
   }
 
@@ -173,6 +177,9 @@ export function encodeCourseDescription(params: CourseEncodeParams): string {
   }
   if (params.syllabus) {
     metaObj.syllabus = params.syllabus;
+  }
+  if (params.defaultLanguage && params.defaultLanguage.trim() && params.defaultLanguage !== "auto") {
+    metaObj.default_language = params.defaultLanguage.trim();
   }
 
   const content = (params.content || "").trim();

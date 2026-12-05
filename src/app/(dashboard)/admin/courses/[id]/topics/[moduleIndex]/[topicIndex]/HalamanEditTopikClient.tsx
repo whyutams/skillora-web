@@ -19,6 +19,7 @@ import {
   BookOpen,
 } from "lucide-react";
 import { HtmlEditor } from "@/components/ui/HtmlEditor";
+import WebCodeEditor from "@/components/learning/WebCodeEditor";
 import { Button } from "@/components/ui/Button";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -29,6 +30,7 @@ import {
   CourseLessonItem,
   CourseModuleItem,
   CourseQuizQuestion,
+  resolvePracticeLanguage,
 } from "@/utils/courseCurriculumParser";
 
 interface HalamanEditTopikClientProps {
@@ -76,6 +78,7 @@ export default function HalamanEditTopikClient({
   const [content, setContent] = React.useState("");
   const [videoUrl, setVideoUrl] = React.useState("");
   const [starterCode, setStarterCode] = React.useState("");
+  const [practiceLanguage, setPracticeLanguage] = React.useState<string>("auto");
   const [instructions, setInstructions] = React.useState("");
 
   // kuis dengan banyak soal
@@ -147,6 +150,7 @@ export default function HalamanEditTopikClient({
       setContent(targetLesson.content || "");
       setVideoUrl(targetLesson.video_url || "");
       setStarterCode(targetLesson.starter_code || "");
+      setPracticeLanguage(targetLesson.practice_language || "auto");
       setInstructions(targetLesson.instructions || "");
 
       // inisialisasi kuis banyak soal atau 1 soal evaluasi pemahaman
@@ -358,6 +362,11 @@ export default function HalamanEditTopikClient({
           } else if (type === "practice") {
             updatedItem.instructions = instructions;
             updatedItem.starter_code = starterCode;
+            if (practiceLanguage && practiceLanguage !== "auto") {
+              updatedItem.practice_language = practiceLanguage;
+            } else {
+              delete updatedItem.practice_language;
+            }
             updatedItem.content = content;
             delete updatedItem.video_url;
             delete updatedItem.project_data;
@@ -637,17 +646,42 @@ export default function HalamanEditTopikClient({
               />
             </div>
 
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 block">
-                Kerangka Kode Awal (Starter Code)
-              </label>
-              <textarea
-                data-lenis-prevent
-                rows={14}
-                value={starterCode}
-                onChange={(e) => setStarterCode(e.target.value)}
-                placeholder="// Tuliskan starter code atau fungsi awal di sini..."
-                className="w-full min-h-[280px] p-4 font-mono text-xs sm:text-sm rounded-xl border border-stone-300 dark:border-stone-700 bg-stone-900 text-stone-100 placeholder-stone-500 focus:outline-none focus:ring-2 focus:ring-[#0F3E2E] resize-y overflow-auto leading-relaxed"
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 block">
+                    Bahasa Editor Praktik &amp; Kerangka Kode (Starter / Patokan)
+                  </label>
+                  <p className="text-[11px] text-stone-500">
+                    Pilih bahasa pemrograman untuk topik ini. Mode Web menyediakan 3 file (index.html, style.css, script.js) dengan pratinjau output web langsung di bawahnya.
+                  </p>
+                </div>
+                <select
+                  value={practiceLanguage}
+                  onChange={(e) => setPracticeLanguage(e.target.value)}
+                  className="sm:w-64 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-[#0F3E2E] shrink-0"
+                >
+                  <option value="auto">Ikuti Bahasa Kursus (Default)</option>
+                  <option value="cpp">C++ (main.cpp)</option>
+                  <option value="python">Python (main.py)</option>
+                  <option value="web">Web 3 File (HTML, CSS, JS)</option>
+                  <option value="javascript">JavaScript / Node.js (index.js)</option>
+                  <option value="java">Java (Main.java)</option>
+                </select>
+              </div>
+
+              <WebCodeEditor
+                key={`admin-starter-${resolvePracticeLanguage(practiceLanguage, course?.default_language, course?.slug || course?.title)}`}
+                initialCode={starterCode}
+                language={resolvePracticeLanguage(
+                  practiceLanguage,
+                  course?.default_language,
+                  course?.slug || course?.title
+                )}
+                title="Editor Kode Praktik & Uji Pratinjau (Admin)"
+                disableDraftStorage={true}
+                enableSlotHelper={true}
+                onChange={(val) => setStarterCode(val)}
               />
             </div>
 

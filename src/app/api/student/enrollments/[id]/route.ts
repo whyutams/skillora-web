@@ -180,6 +180,7 @@ export async function GET(
         category: rawCourse.category || courseParsed.category || "Kursus Mandiri",
         target_learning: rawCourse.target_learning || courseParsed.targetLearning || null,
         syllabus: rawCourse.syllabus || courseParsed.syllabus || null,
+        default_language: rawCourse.default_language || courseParsed.defaultLanguage || null,
       };
     }
 

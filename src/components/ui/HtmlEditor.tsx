@@ -1,31 +1,120 @@
 "use client";
 
-import * as React from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { EditorContent, useEditor } from "@tiptap/react";
+import StarterKit from "@tiptap/starter-kit";
+import Underline from "@tiptap/extension-underline";
+import Link from "@tiptap/extension-link";
+import Image from "@tiptap/extension-image";
+import TextAlign from "@tiptap/extension-text-align";
+import Placeholder from "@tiptap/extension-placeholder";
+import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table";
+import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
+import { common, createLowlight } from "lowlight";
+import DOMPurify from "dompurify";
 import {
+  AlertCircle,
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   Bold,
+  Check,
+  Code,
+  Code2,
+  Columns3,
+  Eye,
+  FileCode2,
+  ImagePlus,
   Italic,
-  Underline,
-  Strikethrough,
-  Heading2,
-  Heading3,
-  Heading4,
+  Link2,
   List,
   ListOrdered,
-  Quote,
-  Link as LinkIcon,
-  Unlink,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
-  RemoveFormatting,
-  Code2,
-  Eye,
   Minus,
-  ImageIcon,
+  Quote,
+  Redo2,
+  Rows3,
+  Strikethrough,
+  Table2,
+  Trash2,
+  Underline as UnderlineIcon,
+  Undo2,
+  Unlink,
   Upload,
+  X,
 } from "lucide-react";
 
-interface HtmlEditorProps {
+const tiptapLowlight = createLowlight(common);
+
+const CODE_LANGUAGES = [
+  { value: "javascript", label: "JavaScript" },
+  { value: "typescript", label: "TypeScript" },
+  { value: "python", label: "Python" },
+  { value: "cpp", label: "C++" },
+  { value: "html", label: "HTML / XML" },
+  { value: "css", label: "CSS" },
+  { value: "sql", label: "SQL" },
+  { value: "bash", label: "Bash / Shell" },
+  { value: "json", label: "JSON" },
+];
+
+function isSafeUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return true;
+  return /^(https?:\/\/|mailto:)/i.test(trimmed);
+}
+
+function sanitizeEditorHtml(html: string): string {
+  if (!html || typeof window === "undefined") return html;
+  return DOMPurify.sanitize(html, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ["script", "style", "object", "embed", "form", "input"],
+    FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus"],
+    ADD_ATTR: ["target", "rel", "class", "style", "colspan", "rowspan"],
+  });
+}
+
+function cleanPastedHtml(html: string): string {
+  if (!html || typeof window === "undefined") return html;
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, "text/html");
+    const blockedTags = doc.querySelectorAll("script, style, meta, link, title");
+    blockedTags.forEach((node) => node.remove());
+
+    const images = doc.querySelectorAll("img");
+    images.forEach((img) => {
+      const src = img.getAttribute("src") || "";
+      if (src.startsWith("data:") || !isSafeUrl(src)) {
+        img.remove();
+      }
+    });
+
+    const styledElements = doc.querySelectorAll("[style]");
+    styledElements.forEach((el) => {
+      const htmlEl = el as HTMLElement;
+      const preservedAlign = htmlEl.style.textAlign;
+      htmlEl.removeAttribute("style");
+      if (preservedAlign && ["left", "center", "right", "justify"].includes(preservedAlign)) {
+        htmlEl.style.textAlign = preservedAlign;
+      }
+    });
+
+    const emptySpans = doc.querySelectorAll("span");
+    emptySpans.forEach((span) => {
+      if (!span.getAttribute("class") && !span.getAttribute("style")) {
+        span.replaceWith(...Array.from(span.childNodes));
+      }
+    });
+
+    return sanitizeEditorHtml(doc.body.innerHTML);
+  } catch {
+    return sanitizeEditorHtml(html);
+  }
+}
+
+export interface HtmlEditorProps {
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
@@ -36,573 +125,861 @@ interface HtmlEditorProps {
 export function HtmlEditor({
   value,
   onChange,
-  placeholder = "Tuliskan deskripsi kursus, silabus, dan materi pembelajaran di sini...",
+  placeholder = "Tulis konten materi di sini...",
   className = "",
-  minHeight = "240px",
+  minHeight = "300px",
 }: HtmlEditorProps) {
-  const [isCodeView, setIsCodeView] = React.useState(false);
+  const [isSourceMode, setIsSourceMode] = useState(false);
+  const [sourceCode, setSourceCode] = useState(value || "");
+  const [toolbarTick, setToolbarTick] = useState(0);
+  const [isMounted, setIsMounted] = useState(false);
 
-  // state modal tautan link
-  const [linkModalOpen, setLinkModalOpen] = React.useState(false);
-  const [linkUrl, setLinkUrl] = React.useState("");
-  const [linkText, setLinkText] = React.useState("");
+  // modal tautan
+  const [showLinkModal, setShowLinkModal] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [linkText, setLinkText] = useState("");
+  const [linkError, setLinkError] = useState<string | null>(null);
 
-  // state modal gambar
-  const [imageModalOpen, setImageModalOpen] = React.useState(false);
-  const [imageTab, setImageTab] = React.useState<"upload" | "url">("upload");
-  const [insertImageUrl, setInsertImageUrl] = React.useState("");
-  const [imageAlt, setImageAlt] = React.useState("");
-  const [isUploadingImage, setIsUploadingImage] = React.useState(false);
-  const [imageUploadError, setImageUploadError] = React.useState<string | null>(null);
+  // modal gambar
+  const [showImageModal, setShowImageModal] = useState(false);
+  const [imageTab, setImageTab] = useState<"upload" | "url">("upload");
+  const [imageUrl, setImageUrl] = useState("");
+  const [imageAlt, setImageAlt] = useState("");
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const editorRef = React.useRef<HTMLDivElement>(null);
-  const editorImageInputRef = React.useRef<HTMLInputElement>(null);
-  const isUpdatingRef = React.useRef(false);
+  // lacak nilai html terakhir agar tidak reset kursor
+  const lastEmittedHtmlRef = useRef<string>(value || "");
 
-  // sinkronisasi nilai properti ke elemen tanpa mengubah posisi kursor jika fokus aktif
-  React.useEffect(() => {
-    if (editorRef.current && !isCodeView) {
-      if (editorRef.current.innerHTML !== value) {
-        editorRef.current.innerHTML = value || "";
-      }
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
+
+  const extensions = useMemo(
+    () => [
+      StarterKit.configure({
+        codeBlock: false,
+        link: false,
+        underline: false,
+        heading: { levels: [2, 3, 4] },
+      }),
+      Underline,
+      Link.configure({
+        openOnClick: false,
+        autolink: true,
+        linkOnPaste: true,
+        HTMLAttributes: {
+          rel: "noopener noreferrer",
+          target: "_blank",
+        },
+        validate: (href) => isSafeUrl(href),
+      }),
+      Image.configure({
+        inline: false,
+        allowBase64: false,
+        HTMLAttributes: {
+          class: "rounded-xl max-w-full h-auto my-3 border border-border/60",
+        },
+      }),
+      TextAlign.configure({
+        types: ["heading", "paragraph"],
+      }),
+      Placeholder.configure({
+        placeholder,
+      }),
+      Table.configure({
+        resizable: false,
+        HTMLAttributes: {
+          class: "tiptap-table",
+        },
+      }),
+      TableRow,
+      TableHeader,
+      TableCell,
+      CodeBlockLowlight.configure({
+        lowlight: tiptapLowlight,
+        defaultLanguage: "javascript",
+      }),
+    ],
+    [placeholder]
+  );
+
+  const editor = useEditor({
+    immediatelyRender: false,
+    extensions,
+    content: value ? sanitizeEditorHtml(value) : "",
+    editorProps: {
+      attributes: {
+        class: "outline-none w-full min-h-full px-5 py-4",
+      },
+      transformPastedHTML: (html) => cleanPastedHtml(html),
+    },
+    onUpdate: ({ editor: activeEditor }) => {
+      const hasStructuralNodes = Boolean(
+        activeEditor.getHTML().match(/<(img|hr|table|pre|iframe)\b/i)
+      );
+      const nextHtml =
+        activeEditor.isEmpty && !hasStructuralNodes
+          ? ""
+          : sanitizeEditorHtml(activeEditor.getHTML());
+      lastEmittedHtmlRef.current = nextHtml;
+      setSourceCode(nextHtml);
+      onChange(nextHtml);
+      setToolbarTick((prev) => prev + 1);
+    },
+    onSelectionUpdate: () => {
+      setToolbarTick((prev) => prev + 1);
+    },
+  });
+
+  // sinkronisasi perubahan prop value dari luar
+  useEffect(() => {
+    const incoming = value || "";
+    if (!editor) return;
+    if (isSourceMode) {
+      setSourceCode(incoming);
+      return;
     }
-  }, [value, isCodeView]);
-
-  const handleInput = () => {
-    if (editorRef.current && !isUpdatingRef.current) {
-      const html = editorRef.current.innerHTML;
-      if (html === "<p><br></p>" || html === "<br>" || html === "") {
-        onChange("");
-      } else {
-        onChange(html);
-      }
+    if (incoming !== lastEmittedHtmlRef.current) {
+      const cleaned = incoming ? sanitizeEditorHtml(incoming) : "";
+      lastEmittedHtmlRef.current = incoming;
+      setSourceCode(cleaned);
+      editor.commands.setContent(cleaned, { emitUpdate: false });
     }
+  }, [value, editor, isSourceMode]);
+
+  const handleToggleMode = useCallback(() => {
+    if (!editor) return;
+    if (!isSourceMode) {
+      const html =
+        editor.isEmpty && !editor.getHTML().match(/<(img|hr|table|pre|iframe)\b/i)
+          ? ""
+          : sanitizeEditorHtml(editor.getHTML());
+      setSourceCode(html);
+      setIsSourceMode(true);
+      return;
+    }
+
+    const cleaned = sourceCode.trim() ? sanitizeEditorHtml(sourceCode) : "";
+    lastEmittedHtmlRef.current = cleaned;
+    editor.commands.setContent(cleaned, { emitUpdate: false });
+    onChange(cleaned);
+    setIsSourceMode(false);
+  }, [editor, isSourceMode, sourceCode, onChange]);
+
+  const handleSourceChange = (nextRaw: string) => {
+    setSourceCode(nextRaw);
+    lastEmittedHtmlRef.current = nextRaw;
+    onChange(nextRaw);
   };
 
-  const executeCommand = (command: string, val: string | undefined = undefined) => {
-    if (isCodeView) return;
-    document.execCommand(command, false, val);
-    if (editorRef.current) {
-      editorRef.current.focus();
-      handleInput();
-    }
+  // deteksi heading atau paragraf aktif
+  const activeBlockValue = useMemo(() => {
+    if (!editor) return "p";
+    if (editor.isActive("heading", { level: 2 })) return "h2";
+    if (editor.isActive("heading", { level: 3 })) return "h3";
+    if (editor.isActive("heading", { level: 4 })) return "h4";
+    return "p";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, toolbarTick]);
+
+  const handleBlockChange = (block: string) => {
+    if (!editor) return;
+    const chain = editor.chain().focus();
+    if (block === "p") chain.setParagraph().run();
+    else if (block === "h2") chain.toggleHeading({ level: 2 }).run();
+    else if (block === "h3") chain.toggleHeading({ level: 3 }).run();
+    else if (block === "h4") chain.toggleHeading({ level: 4 }).run();
   };
 
-  const handleInsertHeading = (tag: "h2" | "h3" | "h4" | "p") => {
-    if (isCodeView) return;
-    executeCommand("formatBlock", tag);
-  };
-
-  const handleOpenLinkModal = () => {
-    const selectedText = window.getSelection()?.toString() || "";
+  // handler tautan
+  const openLinkDialog = () => {
+    if (!editor) return;
+    const prevHref = (editor.getAttributes("link").href as string) || "";
+    const { from, to } = editor.state.selection;
+    const selectedText = from !== to ? editor.state.doc.textBetween(from, to, " ") : "";
+    setLinkUrl(prevHref);
     setLinkText(selectedText);
-    setLinkUrl("https://");
-    setLinkModalOpen(true);
+    setLinkError(null);
+    setShowLinkModal(true);
   };
 
-  const handleInsertLink = () => {
-    if (linkUrl && linkUrl !== "https://") {
-      if (linkText) {
-        const linkHtml = `<a href="${linkUrl}" target="_blank" rel="noopener noreferrer" class="text-emerald-600 underline">${linkText}</a>`;
-        executeCommand("insertHTML", linkHtml);
-      } else {
-        executeCommand("createLink", linkUrl);
-      }
+  const applyLink = () => {
+    if (!editor) return;
+    const trimmedUrl = linkUrl.trim();
+    if (!trimmedUrl) {
+      editor.chain().focus().extendMarkRange("link").unsetLink().run();
+      setShowLinkModal(false);
+      return;
     }
-    setLinkModalOpen(false);
-    setLinkUrl("");
-    setLinkText("");
+    const normalized =
+      /^(https?:\/\/|mailto:|\/|#)/i.test(trimmedUrl)
+        ? trimmedUrl
+        : `https://${trimmedUrl}`;
+
+    if (!isSafeUrl(normalized)) {
+      setLinkError("URL tautan tidak valid. Gunakan protokol https://, http://, atau jalur relatif.");
+      return;
+    }
+
+    const { from, to } = editor.state.selection;
+    if (from === to) {
+      const label = linkText.trim() || normalized;
+      editor
+        .chain()
+        .focus()
+        .insertContent({
+          type: "text",
+          text: label,
+          marks: [{ type: "link", attrs: { href: normalized } }],
+        })
+        .run();
+    } else {
+      editor.chain().focus().extendMarkRange("link").setLink({ href: normalized }).run();
+    }
+    setShowLinkModal(false);
   };
 
-  const handleEditorImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // handler gambar
+  const openImageDialog = () => {
+    setImageTab("upload");
+    setImageUrl("");
+    setImageAlt("");
+    setUploadError(null);
+    setShowImageModal(true);
+  };
+
+  const insertImageUrl = () => {
+    if (!editor) return;
+    const trimmed = imageUrl.trim();
+    if (!trimmed || !isSafeUrl(trimmed)) {
+      setUploadError("URL gambar harus diawali https://, http://, atau /");
+      return;
+    }
+    editor
+      .chain()
+      .focus()
+      .setImage({ src: trimmed, alt: imageAlt.trim() || "Ilustrasi materi" })
+      .run();
+    setShowImageModal(false);
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !editor) return;
 
-    setIsUploadingImage(true);
-    setImageUploadError(null);
+    if (file.size > 5 * 1024 * 1024) {
+      setUploadError("Ukuran file melebihi batas maksimal 5 MB.");
+      return;
+    }
 
+    setUploadingImage(true);
+    setUploadError(null);
     try {
       const formData = new FormData();
       formData.append("file", file);
       formData.append("bucket", "course-assets");
 
-      const res = await fetch("/api/upload", {
-        method: "POST",
-        body: formData,
-      });
-
+      const res = await fetch("/api/upload", { method: "POST", body: formData });
       const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Gagal mengunggah file gambar.");
+      if (!res.ok || !data.url) {
+        setUploadError(data.error || "Gagal mengunggah gambar ke server.");
+        return;
       }
 
-      setInsertImageUrl(data.url);
+      editor
+        .chain()
+        .focus()
+        .setImage({
+          src: data.url,
+          alt: imageAlt.trim() || file.name.replace(/\.[^/.]+$/, ""),
+        })
+        .run();
+      setShowImageModal(false);
     } catch (err: unknown) {
-      setImageUploadError(err instanceof Error ? err.message : "Gagal mengunggah gambar.");
+      const message = err instanceof Error ? err.message : "Kesalahan jaringan saat mengunggah.";
+      setUploadError(message);
     } finally {
-      setIsUploadingImage(false);
-      if (editorImageInputRef.current) editorImageInputRef.current.value = "";
+      setUploadingImage(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
-  const handleInsertImage = () => {
-    if (!insertImageUrl) return;
+  // statistik kata dan karakter
+  const stats = useMemo(() => {
+    const text = editor ? editor.getText().trim() : "";
+    const words = text ? text.split(/\s+/).filter(Boolean).length : 0;
+    return { words, chars: text.length };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, toolbarTick]);
 
-    const alt = imageAlt.trim() || "Gambar materi pembelajaran";
-    const imgHtml = `<p><img src="${insertImageUrl}" alt="${alt}" class="rounded-xl my-4 max-w-full h-auto border border-stone-200 dark:border-stone-800 shadow-xs" /></p><p><br></p>`;
+  const btnClass = (active = false, disabled = false) =>
+    `p-1.5 rounded-lg transition-colors flex items-center justify-center shrink-0 border ${
+      disabled
+        ? "opacity-40 cursor-not-allowed border-transparent text-muted-foreground"
+        : active
+        ? "bg-primary/15 text-primary border-primary/25 shadow-xs"
+        : "border-transparent text-foreground/75 hover:bg-muted/80 hover:text-foreground"
+    }`;
 
-    if (isCodeView) {
-      onChange((value || "") + `\n${imgHtml}`);
-    } else {
-      executeCommand("insertHTML", imgHtml);
-    }
-
-    setImageModalOpen(false);
-    setInsertImageUrl("");
-    setImageAlt("");
-    setImageUploadError(null);
-  };
+  const inCodeBlock = Boolean(editor?.isActive("codeBlock"));
+  const inTable = Boolean(editor?.isActive("table"));
+  const currentCodeLang = (editor?.getAttributes("codeBlock").language as string) || "javascript";
 
   return (
     <div
-      data-lenis-prevent
-      className={`rounded-2xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 overflow-hidden shadow-2xs transition-colors focus-within:ring-2 focus-within:ring-[#0F3E2E] dark:focus-within:ring-emerald-500 focus-within:border-transparent ${className}`}
+      className={`w-full border border-border rounded-2xl overflow-hidden bg-card flex flex-col shadow-xs ${className}`}
     >
-      {/* bilah alat toolbar */}
-      <div className="flex flex-wrap items-center gap-1 p-2 bg-stone-50 dark:bg-stone-900 border-b border-stone-200 dark:border-stone-800 select-none text-stone-700 dark:text-stone-300">
-        {/* heading dan paragraf */}
-        <div className="flex items-center gap-0.5 border-r border-stone-200 dark:border-stone-800 pr-1 mr-1">
-          <button
-            type="button"
-            onClick={() => handleInsertHeading("p")}
-            disabled={isCodeView}
-            className="px-2 py-1 text-xs font-semibold rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Paragraf Biasa"
-          >
-            P
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertHeading("h2")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Heading 2 (Judul Besar)"
-          >
-            <Heading2 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertHeading("h3")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Heading 3 (Sub-judul)"
-          >
-            <Heading3 className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertHeading("h4")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Heading 4 (Kecil)"
-          >
-            <Heading4 className="w-4 h-4" />
-          </button>
-        </div>
+      {/* bilah alat pemformatan utama */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-muted/40 border-b border-border">
+        <div className="flex flex-wrap items-center gap-1">
+          {/* riwayat undo dan redo */}
+          <div className="flex items-center gap-0.5 pr-1.5 border-r border-border">
+            <button
+              type="button"
+              disabled={isSourceMode || !editor?.can().undo()}
+              onClick={() => editor?.chain().focus().undo().run()}
+              className={btnClass(false, isSourceMode || !editor?.can().undo())}
+              title="Batalkan (Ctrl+Z)"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor?.can().redo()}
+              onClick={() => editor?.chain().focus().redo().run()}
+              className={btnClass(false, isSourceMode || !editor?.can().redo())}
+              title="Ulangi (Ctrl+Y)"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+          </div>
 
-        {/* gaya teks */}
-        <div className="flex items-center gap-0.5 border-r border-stone-200 dark:border-stone-800 pr-1 mr-1">
-          <button
-            type="button"
-            onClick={() => executeCommand("bold")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Tebal (Ctrl+B)"
-          >
-            <Bold className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => executeCommand("italic")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Miring (Ctrl+I)"
-          >
-            <Italic className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => executeCommand("underline")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Garis Bawah (Ctrl+U)"
-          >
-            <Underline className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => executeCommand("strikeThrough")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Coret"
-          >
-            <Strikethrough className="w-4 h-4" />
-          </button>
-        </div>
+          {/* pemilih gaya blok heading */}
+          <div className="flex items-center pr-1.5 border-r border-border">
+            <select
+              disabled={isSourceMode || !editor}
+              value={activeBlockValue}
+              onChange={(e) => handleBlockChange(e.target.value)}
+              className="text-xs font-semibold bg-background border border-border rounded-lg px-2.5 py-1.5 text-foreground focus:outline-none focus:border-primary disabled:opacity-40 cursor-pointer"
+              title="Gaya Paragraf atau Heading"
+            >
+              <option value="p">Paragraf Normal</option>
+              <option value="h2">Heading 2 (Sub-Bab)</option>
+              <option value="h3">Heading 3 (Bagian)</option>
+              <option value="h4">Heading 4 (Poin)</option>
+            </select>
+          </div>
 
-        {/* daftar dan kutipan */}
-        <div className="flex items-center gap-0.5 border-r border-stone-200 dark:border-stone-800 pr-1 mr-1">
-          <button
-            type="button"
-            onClick={() => executeCommand("insertUnorderedList")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Daftar Simbol (Bullet List)"
-          >
-            <List className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => executeCommand("insertOrderedList")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Daftar Angka (Numbered List)"
-          >
-            <ListOrdered className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleInsertHeading("p")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Kutipan / Blockquote"
-          >
-            <Quote className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => executeCommand("insertHorizontalRule")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Garis Pembatas (Divider)"
-          >
-            <Minus className="w-4 h-4" />
-          </button>
-        </div>
+          {/* pemformatan gaya teks */}
+          <div className="flex items-center gap-0.5 pr-1.5 border-r border-border">
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleBold().run()}
+              className={btnClass(Boolean(editor?.isActive("bold")), isSourceMode)}
+              title="Tebal (Ctrl+B)"
+            >
+              <Bold className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleItalic().run()}
+              className={btnClass(Boolean(editor?.isActive("italic")), isSourceMode)}
+              title="Miring (Ctrl+I)"
+            >
+              <Italic className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleUnderline().run()}
+              className={btnClass(Boolean(editor?.isActive("underline")), isSourceMode)}
+              title="Garis Bawah (Ctrl+U)"
+            >
+              <UnderlineIcon className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleStrike().run()}
+              className={btnClass(Boolean(editor?.isActive("strike")), isSourceMode)}
+              title="Coret"
+            >
+              <Strikethrough className="w-4 h-4" />
+            </button>
+          </div>
 
-        {/* tautan gambar dan perataan */}
-        <div className="flex items-center gap-0.5 border-r border-stone-200 dark:border-stone-800 pr-1 mr-1">
-          <button
-            type="button"
-            onClick={() => executeCommand("justifyLeft")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Rata Kiri"
-          >
-            <AlignLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => executeCommand("justifyCenter")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Rata Tengah"
-          >
-            <AlignCenter className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => executeCommand("justifyRight")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Rata Kanan"
-          >
-            <AlignRight className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={handleOpenLinkModal}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Sisipkan Tautan (Link)"
-          >
-            <LinkIcon className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => executeCommand("unlink")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors"
-            title="Hapus Tautan"
-          >
-            <Unlink className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setImageModalOpen(true);
-              setInsertImageUrl("");
-              setImageAlt("");
-              setImageUploadError(null);
-            }}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors text-purple-600 dark:text-purple-400"
-            title="Sisipkan Gambar (Upload / URL)"
-          >
-            <ImageIcon className="w-4 h-4" />
-          </button>
-        </div>
+          {/* perataan teks */}
+          <div className="flex items-center gap-0.5 pr-1.5 border-r border-border">
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().setTextAlign("left").run()}
+              className={btnClass(Boolean(editor?.isActive({ textAlign: "left" })), isSourceMode)}
+              title="Rata Kiri"
+            >
+              <AlignLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().setTextAlign("center").run()}
+              className={btnClass(Boolean(editor?.isActive({ textAlign: "center" })), isSourceMode)}
+              title="Rata Tengah"
+            >
+              <AlignCenter className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().setTextAlign("right").run()}
+              className={btnClass(Boolean(editor?.isActive({ textAlign: "right" })), isSourceMode)}
+              title="Rata Kanan"
+            >
+              <AlignRight className="w-4 h-4" />
+            </button>
+          </div>
 
-        {/* bersihkan pemformatan */}
-        <div className="flex items-center gap-0.5 border-r border-stone-200 dark:border-stone-800 pr-1 mr-1">
-          <button
-            type="button"
-            onClick={() => executeCommand("removeFormat")}
-            disabled={isCodeView}
-            className="p-1.5 rounded hover:bg-stone-200 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors text-rose-600 dark:text-rose-400"
-            title="Hapus Format Teks"
-          >
-            <RemoveFormatting className="w-4 h-4" />
-          </button>
-        </div>
+          {/* daftar poin kutipan dan garis pembatas */}
+          <div className="flex items-center gap-0.5 pr-1.5 border-r border-border">
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleBulletList().run()}
+              className={btnClass(Boolean(editor?.isActive("bulletList")), isSourceMode)}
+              title="Daftar Poin"
+            >
+              <List className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleOrderedList().run()}
+              className={btnClass(Boolean(editor?.isActive("orderedList")), isSourceMode)}
+              title="Daftar Bernomor"
+            >
+              <ListOrdered className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleBlockquote().run()}
+              className={btnClass(Boolean(editor?.isActive("blockquote")), isSourceMode)}
+              title="Kutipan / Catatan Penting"
+            >
+              <Quote className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().setHorizontalRule().run()}
+              className={btnClass(false, isSourceMode)}
+              title="Garis Pemisah Horizontal"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+          </div>
 
-        {/* tombol alih mode tampilan visual atau kode html mentah */}
-        <div className="ml-auto flex items-center">
-          <button
-            type="button"
-            onClick={() => setIsCodeView((prev) => !prev)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg transition-colors ${
-              isCodeView
-                ? "bg-[#0F3E2E] text-white"
-                : "bg-stone-200/80 dark:bg-stone-800 text-stone-700 dark:text-stone-300 hover:bg-stone-300 dark:hover:bg-stone-700"
-            }`}
-            title={isCodeView ? "Beralih ke Tampilan Visual" : "Beralih ke Kode HTML"}
-          >
-            {isCodeView ? (
-              <>
-                <Eye className="w-3.5 h-3.5" />
-                <span>Visual</span>
-              </>
-            ) : (
-              <>
-                <Code2 className="w-3.5 h-3.5" />
-                <span>HTML Code</span>
-              </>
+          {/* blok kode tautan gambar dan tabel */}
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleCode().run()}
+              className={btnClass(Boolean(editor?.isActive("code")), isSourceMode)}
+              title="Kode Sebaris"
+            >
+              <Code className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() => editor?.chain().focus().toggleCodeBlock().run()}
+              className={btnClass(inCodeBlock, isSourceMode)}
+              title="Blok Kode Berwarna"
+            >
+              <FileCode2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={openLinkDialog}
+              className={btnClass(Boolean(editor?.isActive("link")), isSourceMode)}
+              title="Sisipkan Tautan"
+            >
+              <Link2 className="w-4 h-4" />
+            </button>
+            {editor?.isActive("link") && !isSourceMode && (
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().unsetLink().run()}
+                className={btnClass(false, false)}
+                title="Hapus Tautan"
+              >
+                <Unlink className="w-4 h-4 text-rose-500" />
+              </button>
             )}
-          </button>
-        </div>
-      </div>
-
-      {/* isi konten editor */}
-      {isCodeView ? (
-        <textarea
-          data-lenis-prevent
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder="<p>Masukkan kode HTML di sini...</p>"
-          style={{ minHeight }}
-          className="w-full p-4 font-mono text-xs sm:text-sm bg-stone-900 text-emerald-300 focus:outline-none resize-y border-none leading-relaxed overflow-y-auto selection:bg-emerald-500/30"
-        />
-      ) : (
-        <div
-          ref={editorRef}
-          data-lenis-prevent
-          contentEditable
-          onInput={handleInput}
-          onBlur={handleInput}
-          style={{ minHeight }}
-          data-placeholder={placeholder}
-          className="learning-content p-4 text-sm sm:text-base text-stone-900 dark:text-stone-100 focus:outline-none overflow-y-auto leading-relaxed empty:before:content-[attr(data-placeholder)] empty:before:text-stone-400 empty:before:pointer-events-none"
-        />
-      )}
-
-      {/* modal sisipkan tautan */}
-      {linkModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-5 max-w-md w-full space-y-4 shadow-xl">
-            <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
-              <LinkIcon className="w-4 h-4 text-emerald-600" />
-              <span>Sisipkan Tautan Link</span>
-            </h3>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 block mb-1">
-                  Teks Tautan
-                </label>
-                <input
-                  type="text"
-                  value={linkText}
-                  onChange={(e) => setLinkText(e.target.value)}
-                  placeholder="Contoh: Buka Dokumentasi"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 block mb-1">
-                  URL Tujuan *
-                </label>
-                <input
-                  type="url"
-                  value={linkUrl}
-                  onChange={(e) => setLinkUrl(e.target.value)}
-                  placeholder="https://example.com"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-emerald-500"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100 dark:border-stone-800">
-              <button
-                type="button"
-                onClick={() => setLinkModalOpen(false)}
-                className="px-3 py-1.5 text-xs font-semibold rounded-lg text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={handleInsertLink}
-                className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-[#0F3E2E] text-white hover:bg-[#15533d]"
-              >
-                Sisipkan
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={openImageDialog}
+              className={btnClass(false, isSourceMode)}
+              title="Sisipkan atau Unggah Gambar"
+            >
+              <ImagePlus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={isSourceMode || !editor}
+              onClick={() =>
+                editor?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+              }
+              className={btnClass(inTable, isSourceMode)}
+              title="Sisipkan Tabel 3x3"
+            >
+              <Table2 className="w-4 h-4" />
+            </button>
           </div>
         </div>
-      )}
 
-      {/* modal sisipkan gambar */}
-      {imageModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-stone-900 border border-stone-200 dark:border-stone-800 rounded-2xl p-5 max-w-md w-full space-y-4 shadow-xl">
-            <h3 className="text-sm font-bold text-stone-900 dark:text-stone-100 flex items-center gap-2">
-              <ImageIcon className="w-4 h-4 text-purple-600" />
-              <span>Sisipkan Gambar ke Materi</span>
-            </h3>
+        {/* tombol alih mode visual ke html mentah */}
+        <button
+          type="button"
+          onClick={handleToggleMode}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors shrink-0 ${
+            isSourceMode
+              ? "bg-primary text-primary-foreground border-primary"
+              : "bg-background text-foreground border-border hover:bg-muted"
+          }`}
+        >
+          {isSourceMode ? (
+            <>
+              <Eye className="w-3.5 h-3.5" />
+              Mode Visual
+            </>
+          ) : (
+            <>
+              <Code2 className="w-3.5 h-3.5" />
+              Kode HTML
+            </>
+          )}
+        </button>
+      </div>
 
-            {/* tab unggah atau tautan url */}
-            <div className="flex items-center gap-2 p-1 rounded-xl bg-stone-100 dark:bg-stone-800 text-xs font-semibold">
+      {/* bilah kontekstual blok kode atau tabel */}
+      {!isSourceMode && (inCodeBlock || inTable) && editor && (
+        <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 bg-muted/25 border-b border-border text-xs">
+          {inCodeBlock && (
+            <div className="flex items-center gap-2">
+              <span className="font-medium text-muted-foreground">Bahasa Blok Kode</span>
+              <select
+                value={currentCodeLang}
+                onChange={(e) =>
+                  editor.chain().focus().updateAttributes("codeBlock", { language: e.target.value }).run()
+                }
+                className="bg-background border border-border rounded-lg px-2 py-1 text-xs font-medium text-foreground focus:outline-none focus:border-primary"
+              >
+                {CODE_LANGUAGES.map((lang) => (
+                  <option key={lang.value} value={lang.value}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {inTable && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-muted-foreground mr-1">Kontrol Tabel</span>
               <button
                 type="button"
-                onClick={() => setImageTab("upload")}
-                className={`flex-1 py-1.5 rounded-lg transition-colors text-center ${
-                  imageTab === "upload"
-                    ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-2xs"
-                    : "text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"
-                }`}
+                onClick={() => editor.chain().focus().addRowAfter().run()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-background border border-border hover:bg-muted text-foreground font-medium"
               >
-                Upload dari Komputer
+                <Rows3 className="w-3.5 h-3.5" /> + Baris
               </button>
               <button
                 type="button"
-                onClick={() => setImageTab("url")}
-                className={`flex-1 py-1.5 rounded-lg transition-colors text-center ${
-                  imageTab === "url"
-                    ? "bg-white dark:bg-stone-900 text-stone-900 dark:text-stone-100 shadow-2xs"
-                    : "text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"
-                }`}
+                onClick={() => editor.chain().focus().addColumnAfter().run()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-background border border-border hover:bg-muted text-foreground font-medium"
               >
-                Gunakan URL Gambar
+                <Columns3 className="w-3.5 h-3.5" /> + Kolom
+              </button>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().deleteRow().run()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-background border border-border hover:bg-rose-500/10 hover:text-rose-600 text-foreground font-medium"
+              >
+                Hapus Baris
+              </button>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().deleteColumn().run()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-background border border-border hover:bg-rose-500/10 hover:text-rose-600 text-foreground font-medium"
+              >
+                Hapus Kolom
+              </button>
+              <button
+                type="button"
+                onClick={() => editor.chain().focus().deleteTable().run()}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-500/10 text-rose-600 border border-rose-500/20 hover:bg-rose-500/20 font-medium"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Hapus Tabel
               </button>
             </div>
+          )}
+        </div>
+      )}
 
-            {imageUploadError && (
-              <p className="text-xs text-rose-500 bg-rose-500/10 p-2 rounded-lg border border-rose-500/20">
-                {imageUploadError}
-              </p>
-            )}
+      {/* area penyuntingan utama */}
+      <div className="relative w-full flex-1 bg-background" style={{ minHeight }}>
+        {isSourceMode ? (
+          <textarea
+            value={sourceCode}
+            onChange={(e) => handleSourceChange(e.target.value)}
+            placeholder="<h2>Judul Bagian</h2>\n<p>Tulis atau tempel struktur HTML materi di sini...</p>"
+            spellCheck={false}
+            className="w-full h-full min-h-[inherit] p-4 bg-[#0d1117] text-emerald-300 font-mono text-xs leading-relaxed outline-none resize-y"
+            style={{ minHeight }}
+          />
+        ) : (
+          <div
+            onClick={() => editor?.commands.focus()}
+            className="tiptap-editor learning-content w-full h-full cursor-text text-foreground"
+            style={{ minHeight }}
+          >
+            <EditorContent editor={editor} className="w-full h-full" />
+          </div>
+        )}
+      </div>
 
-            {imageTab === "upload" ? (
-              <div className="space-y-3">
-                <input
-                  ref={editorImageInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleEditorImageUpload}
-                  className="hidden"
-                />
-                {insertImageUrl ? (
-                  <div className="relative rounded-xl overflow-hidden border border-stone-200 dark:border-stone-800 h-36 bg-stone-100 dark:bg-stone-800">
-                    <img
-                      src={insertImageUrl}
-                      alt="Pratinjau"
-                      className="w-full h-full object-cover"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setInsertImageUrl("")}
-                      className="absolute top-2 right-2 p-1 rounded-lg bg-black/70 text-white hover:bg-rose-600 text-xs transition-colors"
-                    >
-                      Ganti
-                    </button>
-                  </div>
-                ) : (
-                  <div
-                    onClick={() => editorImageInputRef.current?.click()}
-                    className="border-2 border-dashed border-stone-300 dark:border-stone-700 hover:border-purple-500 rounded-xl p-5 text-center cursor-pointer transition-colors bg-stone-50/50 dark:bg-stone-950/40"
-                  >
-                    <Upload className="w-6 h-6 text-stone-400 mx-auto mb-1.5" />
-                    <p className="text-xs font-semibold text-stone-700 dark:text-stone-300">
-                      {isUploadingImage ? "Mengunggah..." : "Pilih File Gambar"}
-                    </p>
-                    <p className="text-[10px] text-stone-400 mt-0.5">
-                      JPG, PNG, WEBP (Maks. 5 MB)
-                    </p>
-                  </div>
-                )}
+      {/* catatan kaki statistik dokumen */}
+      <div className="flex items-center justify-between px-4 py-2 bg-muted/30 border-t border-border text-[11px] font-medium text-muted-foreground">
+        <span>
+          {isSourceMode
+            ? "Mode HTML Mentah (otomatis disanitasi saat kembali ke mode visual)"
+            : "Ketik '/' atau gunakan bilah alat di atas. Tempel teks otomatis membersihkan gaya eksternal."}
+        </span>
+        <span className="shrink-0 ml-3">
+          {stats.words} kata · {stats.chars} karakter
+        </span>
+      </div>
+
+      {/* portal modal sisipkan tautan */}
+      {isMounted &&
+        showLinkModal &&
+        createPortal(
+          <div className="fixed inset-0 z-120 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+            <div className="w-full max-w-md bg-card border border-border rounded-2xl shadow-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-foreground">Sisipkan Tautan</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowLinkModal(false)}
+                  className="p-1.5 rounded-xl text-muted-foreground hover:bg-muted"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-            ) : (
+
+              {linkError && (
+                <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{linkError}</span>
+                </div>
+              )}
+
               <div className="space-y-3">
                 <div>
-                  <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 block mb-1">
-                    URL Gambar *
+                  <label className="block text-xs font-semibold text-foreground mb-1.5">
+                    Alamat URL Tujuan
                   </label>
                   <input
                     type="url"
-                    value={insertImageUrl}
-                    onChange={(e) => setInsertImageUrl(e.target.value)}
-                    placeholder="https://example.com/gambar.png"
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                    value={linkUrl}
+                    onChange={(e) => setLinkUrl(e.target.value)}
+                    placeholder="https://contoh.com/referensi"
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        applyLink();
+                      }
+                    }}
+                    className="w-full px-3.5 py-2.5 text-sm bg-background border border-border rounded-xl focus:outline-none focus:border-primary"
                   />
                 </div>
+
+                {editor && editor.state.selection.from === editor.state.selection.to && (
+                  <div>
+                    <label className="block text-xs font-semibold text-foreground mb-1.5">
+                      Teks Tampilan Tautan
+                    </label>
+                    <input
+                      type="text"
+                      value={linkText}
+                      onChange={(e) => setLinkText(e.target.value)}
+                      placeholder="Baca dokumentasi resmi"
+                      className="w-full px-3.5 py-2.5 text-sm bg-background border border-border rounded-xl focus:outline-none focus:border-primary"
+                    />
+                  </div>
+                )}
               </div>
-            )}
 
-            <div>
-              <label className="text-xs font-semibold text-stone-700 dark:text-stone-300 block mb-1">
-                Keterangan Gambar (Alt Text)
-              </label>
-              <input
-                type="text"
-                value={imageAlt}
-                onChange={(e) => setImageAlt(e.target.value)}
-                placeholder="Contoh: Diagram arsitektur sistem"
-                className="w-full px-3 py-2 text-xs rounded-lg border border-stone-300 dark:border-stone-700 bg-stone-50 dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-1 focus:ring-purple-500"
-              />
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLinkModal(false)}
+                  className="px-4 py-2 text-xs font-semibold rounded-xl border border-border hover:bg-muted text-foreground"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={applyLink}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-primary text-primary-foreground hover:bg-primary/90"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Simpan Tautan
+                </button>
+              </div>
             </div>
+          </div>,
+          document.body
+        )}
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100 dark:border-stone-800">
-              <button
-                type="button"
-                onClick={() => setImageModalOpen(false)}
-                className="px-3 py-1.5 text-xs font-semibold rounded-lg text-stone-600 dark:text-stone-400 hover:bg-stone-100 dark:hover:bg-stone-800"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={!insertImageUrl || isUploadingImage}
-                onClick={handleInsertImage}
-                className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-purple-700 text-white hover:bg-purple-800 disabled:opacity-40"
-              >
-                Sisipkan ke Editor
-              </button>
+      {/* portal modal sisipkan atau unggah gambar */}
+      {isMounted &&
+        showImageModal &&
+        createPortal(
+          <div className="fixed inset-0 z-120 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4">
+            <div className="w-full max-w-md bg-card border border-border rounded-2xl shadow-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-foreground">Sisipkan Gambar</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowImageModal(false)}
+                  className="p-1.5 rounded-xl text-muted-foreground hover:bg-muted"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-muted/60 border border-border">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImageTab("upload");
+                    setUploadError(null);
+                  }}
+                  className={`py-2 text-xs font-semibold rounded-lg transition-colors ${
+                    imageTab === "upload"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Unggah File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImageTab("url");
+                    setUploadError(null);
+                  }}
+                  className={`py-2 text-xs font-semibold rounded-lg transition-colors ${
+                    imageTab === "url"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  Tautan URL
+                </button>
+              </div>
+
+              {uploadError && (
+                <div className="flex items-center gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-medium">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{uploadError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-foreground mb-1.5">
+                  Teks Alternatif / Keterangan Gambar
+                </label>
+                <input
+                  type="text"
+                  value={imageAlt}
+                  onChange={(e) => setImageAlt(e.target.value)}
+                  placeholder="Contoh diagram arsitektur sistem"
+                  className="w-full px-3.5 py-2.5 text-sm bg-background border border-border rounded-xl focus:outline-none focus:border-primary"
+                />
+              </div>
+
+              {imageTab === "upload" ? (
+                <div className="space-y-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif,image/svg+xml"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingImage}
+                    onClick={() => fileInputRef.current?.click()}
+                    className="w-full py-8 px-4 border-2 border-dashed border-border hover:border-primary/60 rounded-2xl flex flex-col items-center justify-center gap-2 text-center bg-muted/20 hover:bg-muted/40 transition-colors"
+                  >
+                    <Upload className="w-6 h-6 text-primary" />
+                    <span className="text-sm font-semibold text-foreground">
+                      {uploadingImage ? "Sedang mengunggah gambar..." : "Pilih Gambar dari Perangkat"}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      JPG, PNG, WEBP, GIF, atau SVG (maksimal 5 MB)
+                    </span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-foreground mb-1.5">
+                      URL Gambar
+                    </label>
+                    <input
+                      type="url"
+                      value={imageUrl}
+                      onChange={(e) => setImageUrl(e.target.value)}
+                      placeholder="https://contoh.com/aset/ilustrasi.png"
+                      className="w-full px-3.5 py-2.5 text-sm bg-background border border-border rounded-xl focus:outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowImageModal(false)}
+                      className="px-4 py-2 text-xs font-semibold rounded-xl border border-border hover:bg-muted text-foreground"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={insertImageUrl}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-primary text-primary-foreground hover:bg-primary/90"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Sisipkan Gambar
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

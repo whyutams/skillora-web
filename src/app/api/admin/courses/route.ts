@@ -30,6 +30,7 @@ interface ParsedCourseMeta {
   level: string | null;
   category: string | null;
   discount_percent: number;
+  default_language: string | null;
   raw_meta: Record<string, unknown>;
 }
 
@@ -48,6 +49,7 @@ function parseCourseDescription(rawDesc: string | null): ParsedCourseMeta {
       level: null,
       category: null,
       discount_percent: 0,
+      default_language: null,
       raw_meta: {},
     };
   }
@@ -69,6 +71,7 @@ function parseCourseDescription(rawDesc: string | null): ParsedCourseMeta {
       level: (parsedMeta.level as string) || null,
       category: (parsedMeta.category as string) || null,
       discount_percent: typeof parsedMeta.discount_percent === "number" ? parsedMeta.discount_percent : 0,
+      default_language: (parsedMeta.default_language as string) || null,
       raw_meta: parsedMeta,
     };
   }
@@ -90,6 +93,7 @@ function parseCourseDescription(rawDesc: string | null): ParsedCourseMeta {
       level: null,
       category: null,
       discount_percent: 0,
+      default_language: null,
       raw_meta: {},
     };
   }
@@ -107,6 +111,7 @@ function parseCourseDescription(rawDesc: string | null): ParsedCourseMeta {
     level: null,
     category: null,
     discount_percent: 0,
+    default_language: null,
     raw_meta: {},
   };
 }
@@ -124,7 +129,8 @@ function encodeCourseDescription(
   level?: string | null,
   category?: string | null,
   existingMeta?: Record<string, unknown>,
-  discountPercent?: number | null
+  discountPercent?: number | null,
+  defaultLanguage?: string | null
 ): string {
   const cleanDesc = (description || "").trim();
   const cleanContent = (content || "").trim();
@@ -202,6 +208,13 @@ function encodeCourseDescription(
       meta.discount_percent = Math.min(100, Math.max(0, discountPercent));
     } else {
       delete meta.discount_percent;
+    }
+  }
+  if (defaultLanguage !== undefined) {
+    if (defaultLanguage && defaultLanguage.trim() && defaultLanguage !== "auto") {
+      meta.default_language = defaultLanguage.trim();
+    } else {
+      delete meta.default_language;
     }
   }
 
@@ -318,6 +331,7 @@ export async function GET() {
         level: parsed.level,
         category: parsed.category,
         discount_percent: parsed.discount_percent,
+        default_language: parsed.default_language,
         enrolled_count: stats.total,
         approved_count: stats.approved,
         pending_count: stats.pending,
@@ -389,6 +403,7 @@ export async function POST(request: NextRequest) {
       level,
       category,
       discount_percent,
+      default_language,
     } = body;
 
     if (!title || !title.trim()) {
@@ -426,7 +441,8 @@ export async function POST(request: NextRequest) {
       level || null,
       category || null,
       undefined,
-      discount_percent !== undefined ? Number(discount_percent) || 0 : 0
+      discount_percent !== undefined ? Number(discount_percent) || 0 : 0,
+      default_language || null
     );
     const numPrice = Math.max(0, parseInt(String(price), 10) || 0);
 
@@ -480,6 +496,7 @@ export async function POST(request: NextRequest) {
         level: parsed.level,
         category: parsed.category,
         discount_percent: parsed.discount_percent,
+        default_language: parsed.default_language,
       },
       message: `Kursus "${newCourse.title}" berhasil ditambahkan.`,
     });
@@ -530,6 +547,7 @@ export async function PATCH(request: NextRequest) {
       level,
       category,
       discount_percent,
+      default_language,
     } = body;
 
     if (!id) {
@@ -588,7 +606,8 @@ export async function PATCH(request: NextRequest) {
       syllabus !== undefined ||
       level !== undefined ||
       category !== undefined ||
-      discount_percent !== undefined
+      discount_percent !== undefined ||
+      default_language !== undefined
     ) {
       const currentParsed = parseCourseDescription(existing.description);
       const newDesc = description !== undefined ? description : currentParsed.description;
@@ -604,6 +623,7 @@ export async function PATCH(request: NextRequest) {
       const newLevel = level !== undefined ? level : currentParsed.level;
       const newCat = category !== undefined ? category : currentParsed.category;
       const newDiscount = discount_percent !== undefined ? Number(discount_percent) || 0 : currentParsed.discount_percent;
+      const newDefaultLang = default_language !== undefined ? (default_language ? String(default_language).trim() : null) : currentParsed.default_language;
 
       updatePayload.description = encodeCourseDescription(
         newDesc,
@@ -618,7 +638,8 @@ export async function PATCH(request: NextRequest) {
         newLevel,
         newCat,
         currentParsed.raw_meta,
-        newDiscount
+        newDiscount,
+        newDefaultLang
       );
     }
 
@@ -664,6 +685,7 @@ export async function PATCH(request: NextRequest) {
         level: parsed.level,
         category: parsed.category,
         discount_percent: parsed.discount_percent,
+        default_language: parsed.default_language,
       },
       message: `Kursus "${updated.title}" berhasil diperbarui.`,
     });

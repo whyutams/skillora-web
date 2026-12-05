@@ -33,6 +33,7 @@ import { StudentEnrollmentItem } from "../../../../DashboardPesertaClient";
 import {
   parseCourseCurriculum,
   detectCourseTopic,
+  resolvePracticeLanguage,
   CourseModuleItem,
   CourseLessonItem,
   CourseQuizQuestion,
@@ -208,7 +209,8 @@ export default function HalamanBelajarTopikClient({
     matchPercentage: number;
     code: string;
     hasRunSuccess: boolean;
-  }>({ isMatched: false, matchPercentage: 0, code: "", hasRunSuccess: false });
+    slotIssues?: string[];
+  }>({ isMatched: false, matchPercentage: 0, code: "", hasRunSuccess: false, slotIssues: [] });
   const [isSavingPractice, setIsSavingPractice] = React.useState(false);
   const [copiedCode, setCopiedCode] = React.useState(false);
 
@@ -1563,7 +1565,12 @@ export default function HalamanBelajarTopikClient({
 
                 {/* editor praktik koding dan eksekusi kode interaktif */}
                 {(currentLesson.type === "practice" || Boolean(currentLesson.starter_code)) && (() => {
-                  const practiceLang = courseTopic === "general" ? "cpp" : courseTopic;
+                  const courseDefaultLang = (course as { default_language?: string | null } | null)?.default_language;
+                const practiceLang = resolvePracticeLanguage(
+                  currentLesson.practice_language,
+                  courseDefaultLang,
+                  course?.slug || course?.title || enrollmentOrSlug
+                );
                   const dynamicName = userProfile?.full_name || "Mahasiswa";
                   const targetCode = getTargetPracticeCode(
                     practiceLang,
@@ -1628,7 +1635,9 @@ export default function HalamanBelajarTopikClient({
                               ? "Latihan koding telah tersimpan dan dinilai. Anda dapat melanjutkan ke materi berikutnya."
                               : practiceMatchState.isMatched
                               ? "Kode Anda telah sesuai dengan acuan placeholder. Klik simpan untuk mencatat nilai dan membuka materi selanjutnya."
-                              : "Tuliskan ulang struktur kode pada editor dan ganti placeholder nama dengan data Anda sendiri hingga struktur sesuai."}
+                              : practiceMatchState.slotIssues && practiceMatchState.slotIssues.length > 0
+                              ? practiceMatchState.slotIssues[0]
+                              : "Tuliskan ulang struktur kode pada editor dan ganti bagian yang ditandai dengan data Anda sendiri hingga struktur sesuai."}
                           </p>
                         </div>
 

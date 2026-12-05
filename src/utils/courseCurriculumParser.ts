@@ -18,6 +18,8 @@ export interface CourseLessonItem {
   video_url?: string;
   starter_code?: string;
   instructions?: string;
+  practice_language?: "auto" | "cpp" | "python" | "web" | "javascript" | "java" | string;
+  practice_file_name?: string;
   quiz_data?: {
     question?: string;
     options?: string[];
@@ -88,6 +90,35 @@ export function detectCourseTopic(slugOrTitle: string): "python" | "cpp" | "web"
   if (lower.includes("c++") || lower.includes("cpp") || lower.includes("dasar-pemrograman-c")) return "cpp";
   if (lower.includes("web") || lower.includes("html") || lower.includes("frontend")) return "web";
   return "general";
+}
+
+export type SupportedPracticeLanguage = "cpp" | "python" | "web" | "javascript" | "java";
+
+// tentukan bahasa editor praktik berdasarkan prioritas topik kursus dan deteksi slug
+export function resolvePracticeLanguage(
+  lessonLang?: string | null,
+  courseDefaultLang?: string | null,
+  slugOrTitle?: string
+): SupportedPracticeLanguage {
+  const normalize = (val?: string | null): SupportedPracticeLanguage | null => {
+    const lower = (val || "").toLowerCase().trim();
+    if (!lower || lower === "auto" || lower === "general") return null;
+    if (lower === "web" || lower === "html" || lower === "htm") return "web";
+    if (lower === "python" || lower === "py") return "python";
+    if (lower === "javascript" || lower === "js" || lower === "node") return "javascript";
+    if (lower === "java") return "java";
+    if (lower === "cpp" || lower === "c++" || lower === "c") return "cpp";
+    return null;
+  };
+
+  const fromLesson = normalize(lessonLang);
+  if (fromLesson) return fromLesson;
+
+  const fromCourse = normalize(courseDefaultLang);
+  if (fromCourse) return fromCourse;
+
+  const detected = detectCourseTopic(slugOrTitle || "");
+  return detected === "general" ? "cpp" : detected;
 }
 
 /**
