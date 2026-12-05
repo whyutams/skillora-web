@@ -28,6 +28,41 @@ export interface CourseEncodeParams {
   syllabus?: unknown[] | string | null;
 }
 
+// ekstrak blok json meta secara aman meskipun isi materi mengandung karakter -->
+export function extractCourseMetaBlock(
+  rawDesc: string
+): { meta: Record<string, unknown>; htmlContent: string } | null {
+  if (!rawDesc || !rawDesc.startsWith("<!--meta:")) return null;
+  const startIdx = 9; // panjang "<!--meta:"
+
+  // coba dari penutup terakhir terlebih dahulu
+  const lastClose = rawDesc.lastIndexOf("-->");
+  if (lastClose > startIdx) {
+    try {
+      const meta = JSON.parse(rawDesc.slice(startIdx, lastClose));
+      const htmlContent = rawDesc.slice(lastClose + 3).trim();
+      return { meta, htmlContent };
+    } catch {
+      // lanjutkan pencarian maju jika ada --> di konten html setelah meta
+    }
+  }
+
+  let searchPos = startIdx;
+  while (searchPos < rawDesc.length) {
+    const closeIdx = rawDesc.indexOf("-->", searchPos);
+    if (closeIdx === -1) break;
+    try {
+      const meta = JSON.parse(rawDesc.slice(startIdx, closeIdx));
+      const htmlContent = rawDesc.slice(closeIdx + 3).trim();
+      return { meta, htmlContent };
+    } catch {
+      searchPos = closeIdx + 3;
+    }
+  }
+
+  return null;
+}
+
 export function parseCourseDescription(rawDesc: string | null | undefined): CourseParsedMeta {
   if (!rawDesc) {
     return {
@@ -46,29 +81,24 @@ export function parseCourseDescription(rawDesc: string | null | undefined): Cour
     };
   }
 
-  // periksa format json meta
-  const metaMatch = rawDesc.match(/^<!--meta:(.*?)-->\s*/);
-  if (metaMatch) {
-    try {
-      const parsedMeta = JSON.parse(metaMatch[1]);
-      const htmlContent = rawDesc.replace(metaMatch[0], "").trim();
-      return {
-        description: parsedMeta.description || "",
-        content: htmlContent || parsedMeta.content || "",
-        imageUrl: parsedMeta.image_url || null,
-        registrationStart: parsedMeta.registration_start || null,
-        registrationEnd: parsedMeta.registration_end || null,
-        eventStart: parsedMeta.event_start || null,
-        eventEnd: parsedMeta.event_end || null,
-        discountPercent: Number(parsedMeta.discount_percent || 0),
-        level: parsedMeta.level || null,
-        category: parsedMeta.category || null,
-        targetLearning: parsedMeta.target_learning || null,
-        syllabus: parsedMeta.syllabus || null,
-      };
-    } catch {
-      // pengembalian aman jika json gagal diurai
-    }
+  // periksa format json meta secara aman
+  const extracted = extractCourseMetaBlock(rawDesc);
+  if (extracted) {
+    const { meta: parsedMeta, htmlContent } = extracted;
+    return {
+      description: (parsedMeta.description as string) || "",
+      content: htmlContent || (parsedMeta.content as string) || "",
+      imageUrl: (parsedMeta.image_url as string) || null,
+      registrationStart: (parsedMeta.registration_start as string) || null,
+      registrationEnd: (parsedMeta.registration_end as string) || null,
+      eventStart: (parsedMeta.event_start as string) || null,
+      eventEnd: (parsedMeta.event_end as string) || null,
+      discountPercent: Number(parsedMeta.discount_percent || 0),
+      level: (parsedMeta.level as string) || null,
+      category: (parsedMeta.category as string) || null,
+      targetLearning: (parsedMeta.target_learning as string[] | string) || null,
+      syllabus: (parsedMeta.syllabus as unknown[] | string) || null,
+    };
   }
 
   // periksa format legacy image
@@ -151,5 +181,6 @@ export function encodeCourseDescription(params: CourseEncodeParams): string {
     return content;
   }
 
-  return `<!--meta:${JSON.stringify(metaObj)}-->\n${content}`;
+  const safeMetaJson = JSON.stringify(metaObj).replace(/-->/g, "--\\u003e");
+  return `<!--meta:${safeMetaJson}-->\n${content}`;
 }

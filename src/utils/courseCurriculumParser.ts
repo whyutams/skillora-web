@@ -1,4 +1,5 @@
 import { Course } from "@/types/database";
+import { extractCourseMetaBlock } from "@/utils/courseMeta";
 
 export interface CourseQuizQuestion {
   id?: string;
@@ -148,13 +149,9 @@ export function parseCourseCurriculum(
   // cek apakah ada metadata json yang tersimpan di description
   let parsedMeta: Record<string, unknown> = {};
   const rawDesc = course.description || "";
-  const metaMatch = rawDesc.match(/^<!--meta:(.*?)-->\s*/);
-  if (metaMatch) {
-    try {
-      parsedMeta = JSON.parse(metaMatch[1]);
-    } catch {
-      // fallback
-    }
+  const extracted = extractCourseMetaBlock(rawDesc);
+  if (extracted) {
+    parsedMeta = extracted.meta;
   }
 
   // 1. ekstraksi modul silabus

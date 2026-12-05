@@ -3,6 +3,7 @@ import { createClient, createAdminClient } from "@/utils/supabase/server";
 import { USER_ROLES, isManagerRole } from "@/constants/roles";
 import { logActivity } from "@/utils/supabase/activityLogger";
 import { parseEnrollmentMeta } from "@/utils/enrollmentMeta";
+import { extractCourseMetaBlock } from "@/utils/courseMeta";
 
 function slugify(text: string): string {
   return text
@@ -51,30 +52,25 @@ function parseCourseDescription(rawDesc: string | null): ParsedCourseMeta {
     };
   }
 
-  // periksa format json meta
-  const metaMatch = rawDesc.match(/^<!--meta:(.*?)-->\s*/);
-  if (metaMatch) {
-    try {
-      const parsedMeta = JSON.parse(metaMatch[1]);
-      const htmlContent = rawDesc.replace(metaMatch[0], "").trim();
-      return {
-        description: parsedMeta.description || "",
-        content: htmlContent || parsedMeta.content || "",
-        image_url: parsedMeta.image_url || null,
-        registration_start: parsedMeta.registration_start || null,
-        registration_end: parsedMeta.registration_end || null,
-        event_start: parsedMeta.event_start || null,
-        event_end: parsedMeta.event_end || null,
-        target_learning: Array.isArray(parsedMeta.target_learning) ? parsedMeta.target_learning : [],
-        syllabus: Array.isArray(parsedMeta.syllabus) ? parsedMeta.syllabus : [],
-        level: parsedMeta.level || null,
-        category: parsedMeta.category || null,
-        discount_percent: typeof parsedMeta.discount_percent === "number" ? parsedMeta.discount_percent : 0,
-        raw_meta: parsedMeta,
-      };
-    } catch {
-      // fallback
-    }
+  // periksa format json meta secara aman
+  const extracted = extractCourseMetaBlock(rawDesc);
+  if (extracted) {
+    const { meta: parsedMeta, htmlContent } = extracted;
+    return {
+      description: (parsedMeta.description as string) || "",
+      content: htmlContent || (parsedMeta.content as string) || "",
+      image_url: (parsedMeta.image_url as string) || null,
+      registration_start: (parsedMeta.registration_start as string) || null,
+      registration_end: (parsedMeta.registration_end as string) || null,
+      event_start: (parsedMeta.event_start as string) || null,
+      event_end: (parsedMeta.event_end as string) || null,
+      target_learning: Array.isArray(parsedMeta.target_learning) ? parsedMeta.target_learning : [],
+      syllabus: Array.isArray(parsedMeta.syllabus) ? parsedMeta.syllabus : [],
+      level: (parsedMeta.level as string) || null,
+      category: (parsedMeta.category as string) || null,
+      discount_percent: typeof parsedMeta.discount_percent === "number" ? parsedMeta.discount_percent : 0,
+      raw_meta: parsedMeta,
+    };
   }
 
   // format gambar lama
@@ -209,7 +205,8 @@ function encodeCourseDescription(
     }
   }
 
-  return `<!--meta:${JSON.stringify(meta)}-->\n${cleanContent}`;
+  const safeMetaJson = JSON.stringify(meta).replace(/-->/g, "--\\u003e");
+  return `<!--meta:${safeMetaJson}-->\n${cleanContent}`;
 }
 
 // ambil daftar seluruh kursus
