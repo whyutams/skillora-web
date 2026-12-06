@@ -21,7 +21,6 @@ import {
   Trash2,
   CheckCircle2,
   XCircle,
-  MessageCircle,
   ChevronLeft,
   ChevronRight,
   ZoomIn,
@@ -366,7 +365,6 @@ export default function AdminCoursesPage() {
                     <th className="py-3 px-4 font-semibold">Peserta</th>
                     <th className="py-3 px-4 font-semibold">Rating & Views</th>
                     <th className="py-3 px-4 font-semibold">Status</th>
-                    <th className="py-3 px-4 font-semibold">WhatsApp Group</th>
                     <th className="py-3 px-4 font-semibold text-right">Aksi</th>
                   </tr>
                 </thead>
@@ -503,30 +501,6 @@ export default function AdminCoursesPage() {
                               <XCircle className="w-3 h-3 text-stone-400" />
                               Draft
                             </Badge>
-                          )}
-                        </td>
-
-                        {/* Pendaftar */}
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-stone-100 dark:bg-stone-800 text-[11px] font-semibold text-stone-700 dark:text-stone-300">
-                            {course.enrolled_count || 0} Peserta
-                          </span>
-                        </td>
-
-                        {/* Link Grup WA (Tampilkan '-' jika tidak diisi) */}
-                        <td className="py-3.5 px-4 whitespace-nowrap">
-                          {course.whatsapp_group_url ? (
-                            <a
-                              href={course.whatsapp_group_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400 hover:underline max-w-[160px] truncate"
-                            >
-                              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate">Grup WA Terhubung</span>
-                            </a>
-                          ) : (
-                            <span className="text-stone-400 text-xs font-semibold">-</span>
                           )}
                         </td>
 
