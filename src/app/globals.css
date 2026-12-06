@@ -343,3 +343,15 @@
 .hljs-link {
   color: #569cd6 !important;
 }
+
+/* pastikan seleksi teks di dalam codemirror tidak mewarisi warna hijau gelap mode terang */
+.cm-editor ::selection,
+.cm-editor *::selection {
+  background-color: rgba(56, 139, 253, 0.35) !important;
+  color: inherit !important;
+}
+
+.cm-editor .cm-selectionBackground,
+.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background-color: rgba(56, 139, 253, 0.32) !important;
+}

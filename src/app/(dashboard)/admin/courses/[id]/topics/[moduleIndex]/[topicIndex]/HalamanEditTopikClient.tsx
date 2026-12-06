@@ -150,7 +150,10 @@ export default function HalamanEditTopikClient({
       setContent(targetLesson.content || "");
       setVideoUrl(targetLesson.video_url || "");
       setStarterCode(targetLesson.starter_code || "");
-      setPracticeLanguage(targetLesson.practice_language || "auto");
+      setPracticeLanguage(
+        targetLesson.practice_language ||
+          resolvePracticeLanguage(null, found.default_language, found.slug || found.title)
+      );
       setInstructions(targetLesson.instructions || "");
 
       // inisialisasi kuis banyak soal atau 1 soal evaluasi pemahaman
@@ -659,9 +662,15 @@ export default function HalamanEditTopikClient({
                 <select
                   value={practiceLanguage}
                   onChange={(e) => setPracticeLanguage(e.target.value)}
-                  className="sm:w-64 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-[#0F3E2E] shrink-0"
+                  className="sm:w-72 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-xl border border-stone-300 dark:border-stone-700 bg-white dark:bg-stone-950 text-stone-900 dark:text-stone-100 focus:outline-none focus:ring-2 focus:ring-[#0F3E2E] shrink-0"
                 >
-                  <option value="auto">Ikuti Bahasa Kursus (Default)</option>
+                  <option value="auto">
+                    {`Ikuti Bawaan Kursus (${resolvePracticeLanguage(
+                      null,
+                      course?.default_language,
+                      course?.slug || course?.title
+                    ).toUpperCase()})`}
+                  </option>
                   <option value="cpp">C++ (main.cpp)</option>
                   <option value="python">Python (main.py)</option>
                   <option value="web">Web 3 File (HTML, CSS, JS)</option>

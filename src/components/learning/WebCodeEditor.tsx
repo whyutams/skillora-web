@@ -816,7 +816,7 @@ export default function WebCodeEditor({
 
   const editorShell = (
     <div
-      className={`w-full flex flex-col border border-border rounded-2xl overflow-hidden bg-[#141414] text-slate-100 shadow-lg ${
+      className={`w-full flex flex-col border border-border rounded-2xl overflow-hidden bg-[#141414] text-slate-100 shadow-lg selection:bg-sky-500/35 selection:text-white ${
         isFullscreen ? "fixed inset-4 z-110 h-[calc(100vh-2rem)]" : ""
       }`}
     >
