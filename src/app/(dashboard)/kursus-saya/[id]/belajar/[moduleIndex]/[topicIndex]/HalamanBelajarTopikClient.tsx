@@ -570,9 +570,9 @@ export default function HalamanBelajarTopikClient({
     return [];
   }, [currentLesson]);
 
-  // soal evaluasi essay untuk materi bacaan dan praktik
+  // soal evaluasi essay khusus materi bacaan
   const currentTopicEssayQuestion = React.useMemo(() => {
-    if (!currentLesson || currentLesson.type === "quiz") return null;
+    if (!currentLesson || currentLesson.type !== "reading") return null;
     const qData = currentLesson.quiz_data;
     if (!qData || !qData.question) return null;
     const t = qData.question.replace(/<[^>]*>/g, "").trim();

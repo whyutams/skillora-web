@@ -665,7 +665,7 @@ export default function AdminCourseDetailPage() {
           ((Array.isArray(qData?.questions) && qData.questions.length > 0) ||
             Boolean(qData?.question));
         const hasEssayQuestion =
-          les.type !== "quiz" &&
+          les.type === "reading" &&
           Boolean(qData?.question && qData.question.replace(/<[^>]*>/g, "").trim());
         const isPractice = les.type === "practice" || Boolean(les.starter_code);
         const isProject = les.type === "project";

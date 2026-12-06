@@ -373,11 +373,7 @@ export default function HalamanEditTopikClient({
             updatedItem.content = content;
             delete updatedItem.video_url;
             delete updatedItem.project_data;
-            if (quizDataToSave) {
-              updatedItem.quiz_data = quizDataToSave;
-            } else {
-              delete updatedItem.quiz_data;
-            }
+            delete updatedItem.quiz_data;
           } else if (type === "quiz") {
             updatedItem.quiz_data = {
               question: firstQ.question,
@@ -401,11 +397,7 @@ export default function HalamanEditTopikClient({
             delete updatedItem.video_url;
             delete updatedItem.starter_code;
             delete updatedItem.instructions;
-            if (quizDataToSave) {
-              updatedItem.quiz_data = quizDataToSave;
-            } else {
-              delete updatedItem.quiz_data;
-            }
+            delete updatedItem.quiz_data;
           }
 
           return updatedItem;
@@ -930,8 +922,8 @@ export default function HalamanEditTopikClient({
         </Card>
       )}
 
-      {/* soal evaluasi pemahaman topik 1 soal essay uraian untuk semua materi */}
-      {type !== "quiz" && (
+      {/* soal evaluasi pemahaman topik 1 soal essay uraian khusus materi bacaan */}
+      {type === "reading" && (
         <Card className="p-6 border-stone-200/80 dark:border-stone-800/80 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-stone-100 dark:border-stone-800">
             <div className="flex items-center gap-2.5">
@@ -943,7 +935,7 @@ export default function HalamanEditTopikClient({
                   Soal Evaluasi Pemahaman Topik
                 </h2>
                 <p className="text-xs text-stone-500">
-                  Setiap topik wajib memiliki 1 pertanyaan essay uraian. Peserta wajib menjawab pertanyaan ini sebelum tombol lanjut materi aktif.
+                  Khusus materi jenis bacaan dapat memiliki 1 pertanyaan essay uraian. Peserta wajib menjawab pertanyaan ini sebelum tombol lanjut materi aktif.
                 </p>
               </div>
             </div>
