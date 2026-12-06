@@ -59,8 +59,8 @@ import {
 import {
   CustomSlotType,
   extractCustomSlots,
-  formatTargetCodeSlotsForDisplay,
   hasCustomSlots,
+  highlightCodeWithSlotChips,
   resolveSlotExamplesForExecution,
 } from "@/utils/customCodeSlots";
 
@@ -284,11 +284,20 @@ export default function WebCodeEditor({
     return () => window.clearTimeout(timer);
   }, [canonicalLang, code, webBundle, enableSlotHelper]);
 
+  const onPracticeMatchChangeRef = useRef(onPracticeMatchChange);
+  onPracticeMatchChangeRef.current = onPracticeMatchChange;
+  const lastEmittedMatchRef = useRef<string>("");
+
+  const dynamicValuesKey = (dynamicValues || []).filter(Boolean).join("\0");
+
   // pencocokan skrip dan patokan target kode tetap dipertahankan
   const { matchPercentage, isMatched, slotIssues = [] } = useMemo(() => {
     if (!targetCode) return { matchPercentage: 100, isMatched: true, slotIssues: [] as string[] };
-    return calculateCodeMatch(code, targetCode, dynamicValues || [], canonicalLang);
-  }, [code, targetCode, dynamicValues, canonicalLang]);
+    const values = dynamicValuesKey ? dynamicValuesKey.split("\0") : [];
+    return calculateCodeMatch(code, targetCode, values, canonicalLang);
+  }, [code, targetCode, dynamicValuesKey, canonicalLang]);
+
+  const slotIssuesKey = slotIssues.join("\0");
 
   const detectedAdminSlots = useMemo(() => {
     return enableSlotHelper ? extractCustomSlots(code) : [];
@@ -298,15 +307,33 @@ export default function WebCodeEditor({
     return Boolean(targetCode && hasCustomSlots(targetCode));
   }, [targetCode]);
 
+  const cleanTips = useMemo(() => {
+    if (!tips) return "";
+    return tips
+      .replace(/<[^>]*>/g, " ")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/&amp;/gi, "&")
+      .replace(/\s+/g, " ")
+      .trim();
+  }, [tips]);
+
   useEffect(() => {
-    onPracticeMatchChange?.({
+    const signature = `${isMatched}|${matchPercentage}|${hasRunSuccess}|${slotIssuesKey}|${code}`;
+    if (lastEmittedMatchRef.current === signature) return;
+    lastEmittedMatchRef.current = signature;
+
+    onPracticeMatchChangeRef.current?.({
       isMatched,
       matchPercentage,
       code,
       hasRunSuccess,
-      slotIssues,
+      slotIssues: slotIssuesKey ? slotIssuesKey.split("\0") : [],
     });
-  }, [isMatched, matchPercentage, code, hasRunSuccess, slotIssues, onPracticeMatchChange]);
+  }, [isMatched, matchPercentage, code, hasRunSuccess, slotIssuesKey]);
 
   // terima log konsol dari iframe pratinjau web secara aman
   useEffect(() => {
@@ -792,10 +819,12 @@ export default function WebCodeEditor({
       const contentForTab = targetWebBundle[targetWebTab] || "";
       const hlLang = targetWebTab === "js" ? "javascript" : "web";
       return contentForTab.trim()
-        ? formatTargetCodeSlotsForDisplay(highlightCode(contentForTab.trim(), hlLang))
+        ? highlightCodeWithSlotChips(contentForTab.trim(), (txt) => highlightCode(txt, hlLang))
         : "<span class='text-slate-500'>(Tidak ada kode target pada file ini)</span>";
     }
-    return formatTargetCodeSlotsForDisplay(highlightCode(targetCode.trim(), canonicalLang));
+    return highlightCodeWithSlotChips(targetCode.trim(), (txt) =>
+      highlightCode(txt, canonicalLang)
+    );
   }, [targetCode, canonicalLang, targetWebBundle, targetWebTab]);
 
   const lineCount = useMemo(
@@ -1013,10 +1042,10 @@ export default function WebCodeEditor({
       )}
 
       {/* panel tips opsional dan panel patokan kode target */}
-      {tips && (
+      {cleanTips && (
         <div className="flex items-start gap-2.5 px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-200">
           <Lightbulb className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-          <p className="leading-relaxed">{tips}</p>
+          <p className="leading-relaxed">{cleanTips}</p>
         </div>
       )}
 
@@ -1070,7 +1099,7 @@ export default function WebCodeEditor({
         <CodeMirror
           ref={cmRef}
           value={activeEditorValue}
-          height={isFullscreen ? "100%" : "300px"}
+          height={isFullscreen ? "100%" : "440px"}
           theme={vscodeDark}
           extensions={editorExtensions}
           onChange={handleCodeChange}

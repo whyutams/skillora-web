@@ -1601,9 +1601,9 @@ export default function HalamanBelajarTopikClient({
                         title={`Praktik ${activeCleanTitle}`}
                         onPracticeMatchChange={setPracticeMatchState}
                         tips={
-                          currentLesson.instructions
-                            ? currentLesson.instructions
-                            : currentLesson.content && !currentLesson.content.includes("#include")
+                          currentLesson.instructions &&
+                          currentLesson.content &&
+                          !currentLesson.content.includes("#include")
                             ? currentLesson.content
                             : undefined
                         }

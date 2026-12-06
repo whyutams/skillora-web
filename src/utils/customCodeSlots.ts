@@ -66,10 +66,15 @@ export function resolveSlotExamplesForExecution(code: string): string {
   });
 }
 
-// ubah penanda slot pada kode patokan ter-highlight menjadi label chip yang mudah dipahami peserta
-export function formatTargetCodeSlotsForDisplay(highlightedHtml: string): string {
-  if (!highlightedHtml) return highlightedHtml;
-  return highlightedHtml.replace(
+// ubah penanda slot pada kode patokan menjadi chip warna sebelum proses highlight
+export function highlightCodeWithSlotChips(
+  rawCode: string,
+  highlightFn: (codeText: string) => string
+): string {
+  if (!rawCode) return "";
+  const chips: Array<{ token: string; html: string }> = [];
+
+  const prepared = rawCode.replace(
     CUSTOM_SLOT_REGEX,
     (_full, rawType: string, rawLabel: string) => {
       const slotType = rawType.toLowerCase() as CustomSlotType;
@@ -83,7 +88,22 @@ export function formatTargetCodeSlotsForDisplay(highlightedHtml: string): string
           ? "bg-amber-500/20 text-amber-300 border-amber-400/40"
           : "bg-emerald-500/20 text-emerald-300 border-emerald-400/40";
 
-      return `<span class="inline-block px-1.5 py-0.5 mx-0.5 rounded border text-[11px] font-semibold ${colorClass}">[${typeLabel}: ${cleanLabel}]</span>`;
+      const idx = chips.length;
+      const letters = `${String.fromCharCode(65 + Math.floor(idx / 26))}${String.fromCharCode(
+        65 + (idx % 26)
+      )}`;
+      const token = `ZZZSKILLORASLOT${letters}ZZZ`;
+      chips.push({
+        token,
+        html: `<span class="inline-block px-1.5 py-0.5 mx-0.5 rounded border text-[11px] font-semibold ${colorClass}">[${typeLabel}: ${cleanLabel}]</span>`,
+      });
+      return token;
     }
   );
+
+  let rendered = highlightFn(prepared);
+  for (const item of chips) {
+    rendered = rendered.replace(item.token, item.html);
+  }
+  return rendered;
 }
